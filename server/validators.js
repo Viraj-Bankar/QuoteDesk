@@ -201,14 +201,15 @@ function sanitizeAndRecalcQuote(raw, company, id) {
   }
 
   const rawItems = Array.isArray(src.items) ? src.items : [];
-  if (rawItems.length > 250) {
-    throw Object.assign(new Error('Quotation cannot exceed 250 line items'), { statusCode: 400 });
+  const rawOtherItems = Array.isArray(src.otherItems) ? src.otherItems : [];
+  if (rawItems.length + rawOtherItems.length > 400) {
+    throw Object.assign(new Error('Quotation cannot exceed 400 line items'), { statusCode: 400 });
   }
 
   let sub = 0;
   let disc = 0;
   let tax = 0;
-  const items = rawItems.map((item) => {
+  const mapLine = (item) => {
     const it = item && typeof item === 'object' && !Array.isArray(item) ? item : {};
     const qty = clampNum(it.qty, 0, 1e7, 0);
     const rate = clampNum(it.rate, 0, 1e10, 0);
@@ -225,6 +226,8 @@ function sanitizeAndRecalcQuote(raw, company, id) {
       name: cleanString(it.name, 300),
       description: cleanString(it.description, 2000, true),
       sizeWeight: cleanString(it.sizeWeight, 300),
+      height: cleanString(it.height, 120),
+      bagSize: cleanString(it.bagSize, 120),
       hsn: cleanString(it.hsn, 40),
       code: cleanString(it.code, 64),
       unit: cleanString(it.unit || 'Nos', 32) || 'Nos',
@@ -237,7 +240,9 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     const img = sanitizeImageUri(it.image);
     if (img) cleanItem.image = img;
     return cleanItem;
-  });
+  };
+  const items = rawItems.map(mapLine);
+  const otherItems = rawOtherItems.map(mapLine);
 
   const extra = clampNum(src.extra, 0, 1e10, 0);
   const roundoff = clampNum(src.roundoff, -1000, 1000, 0);
@@ -305,6 +310,7 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     due,
     updated: ISO_DATE_RE.test(String(src.updated || '')) ? String(src.updated) : new Date().toISOString(),
     items,
+    otherItems,
     custom,
     ...(bankDetails ? { bankDetails } : {}),
     extra,
@@ -364,7 +370,10 @@ function sanitizeProduct(raw, company, id) {
   const out = {
     id,
     company,
+    itemType: src.itemType === 'other' ? 'other' : 'plant',
     name,
+    height: cleanString(src.height, 120),
+    bagSize: cleanString(src.bagSize, 120),
     code: cleanString(src.code, 64),
     hsn: cleanString(src.hsn, 40),
     unit: cleanString(src.unit || 'Nos', 32) || 'Nos',

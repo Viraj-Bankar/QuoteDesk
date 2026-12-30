@@ -59,7 +59,7 @@
   const API_URL_KEY = 'quotedesk-api-url';
   const STATUSES = ['Pending', 'Sent', 'Accepted', 'Rejected', 'Expired'];
   const COMPANIES = ['alliance', 'green-gallery'];
-  const PAGE_ORDER = ['designer', 'products', 'clients', 'quotes', 'dashboard', 'settings'];
+  const PAGE_ORDER = ['designer', 'others', 'products', 'clients', 'quotes', 'dashboard', 'settings'];
   const normalizeStatus = (s) => (!s || s === 'Draft' ? 'Pending' : STATUSES.includes(s) ? s : 'Pending');
 
   // Zero-persistence policy: purge any legacy business data or tokens from browser storage immediately.
@@ -376,12 +376,12 @@
           params: defaultParams()
         },
         'green-gallery': {
-          name: 'Green Gallery',
+          name: 'GREEN GALLERY LANDSCAPING',
           prefix: 'GG',
           state: 'Maharashtra',
           gstin: '',
-          address: 'Pune, Maharashtra',
-          phone: '+91 78230 80251',
+          address: 'Padmavati Road, Alandi, Pune. 412105.',
+          phone: '8329191304, 7823080251',
           email: 'greengallery.landscapers@gmail.com',
           bank: '',
           holder: 'Green Gallery',
@@ -525,7 +525,7 @@
   /* =========================================================================
      Calculation Engine (Single-line definitions preserved for tests/smoke.js)
      ========================================================================= */
-function calc(q){let sub=0,disc=0,tax=0;for(const x of q.items||[]){let qty=Math.max(0,Number(x.qty)||0),rate=Math.max(0,Number(x.rate)||0),discount=Math.min(100,Math.max(0,Number(x.discount)||0)),gst=Math.min(100,Math.max(0,Number(x.gst)||0)),base=qty*rate,d=base*discount/100,tx=(base-d)*gst/100;sub+=base;disc+=d;tax+=tx;x.qty=qty;x.rate=rate;x.discount=discount;x.gst=gst;x.amount=base-d+tx}let extra=Math.max(0,Number(q.extra)||0),round=Number(q.roundoff)||0,taxable=sub-disc;let total=taxable+tax+extra+round;return{sub,disc,taxable,tax,extra,round,total,half:tax/2}}
+function calc(q){let sub=0,disc=0,tax=0;for(const x of [...(q.items||[]),...(q.otherItems||[])]){let qty=Math.max(0,Number(x.qty)||0),rate=Math.max(0,Number(x.rate)||0),discount=Math.min(100,Math.max(0,Number(x.discount)||0)),gst=Math.min(100,Math.max(0,Number(x.gst)||0)),base=qty*rate,d=base*discount/100,tx=(base-d)*gst/100;sub+=base;disc+=d;tax+=tx;x.qty=qty;x.rate=rate;x.discount=discount;x.gst=gst;x.amount=base-d+tx}let extra=Math.max(0,Number(q.extra)||0),round=Number(q.roundoff)||0,taxable=sub-disc;let total=taxable+tax+extra+round;return{sub,disc,taxable,tax,extra,round,total,half:tax/2}}
 function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.overallDiscount)||0)),overallDiscountAmount=c.taxable*rate/100,adjustedTax=c.tax*(1-rate/100),total=c.taxable-overallDiscountAmount+adjustedTax+c.extra+c.round;return{...q,calc:{...c,tax:adjustedTax},overallDiscountAmount,total}}
 
   function isSameState(clientState, companyState) {
@@ -969,15 +969,23 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   function navItems() {
     const qCount = db.quotes.filter((q) => q.company === company).length;
     const cCount = db.clients.filter((x) => x.company === company).length;
-    const pCount = db.products.filter((x) => x.company === company).length;
-    return [
+    const allProds = db.products.filter((x) => x.company === company);
+    const pCount = company === 'green-gallery' ? allProds.filter((x) => x.itemType !== 'other').length : allProds.length;
+    const oCount = company === 'green-gallery' ? allProds.filter((x) => x.itemType === 'other').length : 0;
+    const list = [
       { id: 'dashboard', icon: 'home', label: 'Dashboard', short: 'Home', badge: '' },
       { id: 'quotes', icon: 'file', label: 'Quotations', short: 'Quotes', badge: qCount || '' },
       { id: 'clients', icon: 'users', label: 'Clients', short: 'Clients', badge: cCount || '' },
-      { id: 'products', icon: 'box', label: 'Catalogue', short: 'Items', badge: pCount || '' },
+      { id: 'products', icon: 'box', label: company === 'green-gallery' ? 'Plants' : 'Catalogue', short: 'Items', badge: pCount || '' }
+    ];
+    if (company === 'green-gallery') {
+      list.push({ id: 'others', icon: 'receipt', label: 'Others', short: 'Others', badge: oCount || '' });
+    }
+    list.push(
       { id: 'designer', icon: 'sliders', label: 'Form Designer', short: 'Form', badge: '' },
       { id: 'settings', icon: 'settings', label: 'Settings', short: 'Settings', badge: '' }
-    ];
+    );
+    return list;
   }
 
   function pageMeta(id) {
@@ -986,7 +994,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         dashboard: 'Dashboard',
         quotes: 'Quotations',
         clients: 'Clients',
-        products: 'Catalogue',
+        products: company === 'green-gallery' ? 'Plants Catalogue' : 'Catalogue',
+        others: 'Others (Labour, Pots & Materials)',
         designer: 'Form Designer',
         settings: 'Company Settings'
       }[id] || 'Dashboard'
@@ -1020,6 +1029,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   function switchCompany(nextCo) {
     if (!COMPANIES.includes(nextCo) || company === nextCo) return;
     company = nextCo;
+    if (company === 'alliance' && page === 'others') page = 'products';
     quoteStatusFilter = '';
     quoteSearchTerm = '';
     productSearchTerm = '';
@@ -1084,7 +1094,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     closeAllDropdowns();
     const qCnt = db.quotes.filter((q) => q.company === company).length;
     const cCnt = db.clients.filter((x) => x.company === company).length;
-    const pCnt = db.products.filter((x) => x.company === company).length;
+    const allProds = db.products.filter((x) => x.company === company);
+    const pCnt = company === 'green-gallery' ? allProds.filter((x) => x.itemType !== 'other').length : allProds.length;
+    const oCnt = company === 'green-gallery' ? allProds.filter((x) => x.itemType === 'other').length : 0;
 
     const back = document.createElement('div');
     back.className = 'more-backdrop';
@@ -1098,7 +1110,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const items = [
       { page: 'quotes', icon: 'file', label: 'Quotations', cnt: qCnt },
       { page: 'clients', icon: 'users', label: 'Clients', cnt: cCnt },
-      { page: 'products', icon: 'box', label: 'Catalogue', cnt: pCnt },
+      { page: 'products', icon: 'box', label: company === 'green-gallery' ? 'Plants' : 'Catalogue', cnt: pCnt },
+      ...(company === 'green-gallery' ? [{ page: 'others', icon: 'receipt', label: 'Others', cnt: oCnt }] : []),
       { page: 'designer', icon: 'sliders', label: 'Form Designer', cnt: 0 },
       { action: 'search', icon: 'search', label: 'Quick Search', cnt: 0 }
     ];
@@ -1165,7 +1178,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   }
 
   function activeDockSlot() {
-    if (['quotes', 'clients', 'products', 'designer'].includes(page)) return 0;
+    if (['quotes', 'clients', 'products', 'others', 'designer'].includes(page)) return 0;
     if (page === 'settings') return 2;
     return 1;
   }
@@ -1191,7 +1204,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
   function refreshDockAndNav() {
     const items = navItems();
-    const inMore = ['quotes', 'clients', 'products', 'designer'].includes(page);
+    const inMore = ['quotes', 'clients', 'products', 'others', 'designer'].includes(page);
     const crumb = $('.topbar-crumb strong');
     if (crumb) crumb.textContent = pageMeta(page);
     const tnq = $('#topNewQuote');
@@ -1255,7 +1268,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const online = navigator.onLine;
     const coName = companyData().name;
     const crest = company === 'green-gallery' ? 'GG' : 'A';
-    const inMore = ['quotes', 'clients', 'products', 'designer'].includes(page);
+    const inMore = ['quotes', 'clients', 'products', 'others', 'designer'].includes(page);
 
     $('#app').innerHTML = `<div class="app-shell">
       <aside class="sidebar" aria-label="Primary navigation">
@@ -1395,7 +1408,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     if (page === 'dashboard') m.innerHTML = dashboardPage();
     else if (page === 'quotes') m.innerHTML = quotesPage();
     else if (page === 'clients') m.innerHTML = clientsPage();
-    else if (page === 'products') m.innerHTML = productsPage();
+    else if (page === 'products') m.innerHTML = productsPage('plant');
+    else if (page === 'others') m.innerHTML = company === 'green-gallery' ? productsPage('other') : productsPage('plant');
     else if (page === 'designer') m.innerHTML = designerPage();
     else if (page === 'settings') m.innerHTML = settingsPage();
     void m.offsetWidth;
@@ -1895,34 +1909,51 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   /* =========================================================================
      4. Product & Parameter Catalogue Screen
      ========================================================================= */
-  function getFilteredProducts() {
+  function getFilteredProducts(kind = null) {
     const term = productSearchTerm.trim().toLowerCase();
+    const targetKind = kind || (page === 'others' ? 'other' : 'plant');
     return db.products.filter((p) => {
       if (p.company !== company) return false;
+      if (company === 'green-gallery') {
+        const pKind = p.itemType === 'other' ? 'other' : 'plant';
+        if (pKind !== targetKind) return false;
+      }
       if (productGstFilter !== '' && String(p.gst ?? 0) !== productGstFilter) return false;
       if (!term) return true;
-      return [p.name, p.description, p.code, p.hsn, p.unit].join(' ').toLowerCase().includes(term);
+      return [p.name, p.height, p.bagSize, p.description, p.code, p.hsn, p.unit].join(' ').toLowerCase().includes(term);
     });
   }
 
-  function productsPage() {
-    const all = db.products.filter((x) => x.company === company);
+  function productsPage(itemKind = 'plant') {
+    const isGgOther = company === 'green-gallery' && itemKind === 'other';
+    const isGgPlant = company === 'green-gallery' && itemKind !== 'other';
+    const all = db.products.filter((x) => {
+      if (x.company !== company) return false;
+      if (company !== 'green-gallery') return true;
+      return (x.itemType === 'other' ? 'other' : 'plant') === itemKind;
+    });
     const gstSet = [...new Set(all.map((p) => String(p.gst ?? 0)))].sort((a, b) => +a - +b);
-    const list = getFilteredProducts();
-    const hasImg = company === 'alliance';
+    const list = getFilteredProducts(itemKind);
+
+    const title = isGgOther ? 'Others (Labour, Pots, Soil & Materials)' : isGgPlant ? 'Plants Catalogue' : 'Products & Parameters';
+    const sub = isGgOther
+      ? 'Editable list of labour charges, transportation, soil, cocopeat, pots, drain cell, and landscaping materials.'
+      : isGgPlant
+      ? 'Plant names, heights, bag sizes, and default rates for Green Gallery quotations.'
+      : `Reusable items, rates and GST defaults for ${companyData().name}.`;
 
     return `${pageHead(
-      'Catalogue',
-      'Products & Parameters',
-      `Reusable items, rates and GST defaults for ${companyData().name}.`,
+      isGgOther ? 'Non-Plant Costs' : 'Catalogue',
+      title,
+      sub,
       `<button type="button" class="btn" id="importItemsCsv">${ic('upload', 'ic-sm')}<span>Import CSV</span></button>
-       <button type="button" class="btn btn-primary" id="addProduct">${ic('plus', 'ic-sm')}<span>Add item</span></button>`
+       <button type="button" class="btn btn-primary" id="addProduct" data-add-kind="${isGgOther ? 'other' : 'plant'}">${ic('plus', 'ic-sm')}<span>${isGgOther ? 'Add other item' : isGgPlant ? 'Add plant' : 'Add item'}</span></button>`
     )}
     <div class="toolbar">
       <div class="toolbar-group">
         <div class="search-box">
           <span class="search-ic">${ic('search', 'ic-sm')}</span>
-          <input class="search-input" id="productSearch" value="${esc(productSearchTerm)}" placeholder="Search name, code, HSN or description…">
+          <input class="search-input" id="productSearch" value="${esc(productSearchTerm)}" placeholder="${isGgOther ? 'Search description, code or unit…' : isGgPlant ? 'Search plant name, height or bag size…' : 'Search name, code, HSN or description…'}">
           ${productSearchTerm ? `<button type="button" class="search-clear" id="prodClear" aria-label="Clear search">${ic('x', 'ic-sm')}</button>` : ''}
         </div>
         ${
@@ -1936,28 +1967,64 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       </div>
       <span class="chip">${list.length} ${list.length === 1 ? 'item' : 'items'}</span>
     </div>
-    <section class="card card-flush" id="productsContainer">${productsContentHtml(list, false)}</section>`;
+    <section class="card card-flush" id="productsContainer">${productsContentHtml(list, false, itemKind)}</section>`;
   }
 
-  function productsContentHtml(list, showAll = false) {
+  function productsContentHtml(list, showAll = false, itemKind = null) {
+    const targetKind = itemKind || (page === 'others' ? 'other' : 'plant');
+    const isGgOther = company === 'green-gallery' && targetKind === 'other';
+    const isGgPlant = company === 'green-gallery' && targetKind !== 'other';
     if (!list.length) {
       return `<div class="empty-state">
-        <div class="empty-ic">${ic('box', 'ic-lg')}</div>
-        <h3>${productSearchTerm || productGstFilter ? 'No matching items' : 'Catalogue is empty'}</h3>
-        <p>${productSearchTerm || productGstFilter ? 'Try clearing your search or GST filter.' : 'Add reusable products or parameters here, or create them directly while building a quotation.'}</p>
-        ${productSearchTerm || productGstFilter ? '' : `<button type="button" class="btn btn-primary btn-sm" id="emptyAddProduct">${ic('plus', 'ic-sm')}Add item</button>`}
+        <div class="empty-ic">${ic(isGgOther ? 'receipt' : 'box', 'ic-lg')}</div>
+        <h3>${productSearchTerm || productGstFilter ? 'No matching items' : isGgOther ? 'No other items yet' : 'Catalogue is empty'}</h3>
+        <p>${productSearchTerm || productGstFilter ? 'Try clearing your search or GST filter.' : isGgOther ? 'Add labour charges, pots, soil, transport, or materials here.' : 'Add reusable items here, or create them directly while building a quotation.'}</p>
+        ${productSearchTerm || productGstFilter ? '' : `<button type="button" class="btn btn-primary btn-sm" id="emptyAddProduct">${ic('plus', 'ic-sm')}${isGgOther ? 'Add other item' : 'Add item'}</button>`}
       </div>`;
     }
     const hasImg = company === 'alliance';
     const limit = showAll ? list.length : 100;
     const slice = list.slice(0, limit);
 
+    const headCols = isGgPlant
+      ? '<th>Product</th><th>Height</th><th>Bag Size</th><th>Unit</th><th class="num">Rate / Nos</th><th class="num">GST</th><th></th>'
+      : isGgOther
+      ? '<th>Description</th><th>Code / HSN</th><th>Unit</th><th class="num">Rate / Nos</th><th class="num">GST</th><th></th>'
+      : '<th>Product</th><th>Size &amp; Weight</th><th>Code / HSN</th><th>Unit</th><th class="num">Default Rate</th><th class="num">GST</th><th></th>';
+
     return `<div class="desktop-table-wrap table-wrap">
       <table class="data-table">
-        <thead><tr><th>Product</th><th>Size &amp; Weight</th><th>Code / HSN</th><th>Unit</th><th class="num">Default Rate</th><th class="num">GST</th><th></th></tr></thead>
+        <thead><tr>${headCols}</tr></thead>
         <tbody>
           ${slice
             .map((p) => {
+              if (isGgPlant) {
+                return `<tr>
+                  <td><div class="cell-primary">${esc(p.name)}</div></td>
+                  <td>${p.height ? `<span class="chip">${esc(p.height)}</span>` : '<span style="color:var(--subtle)">—</span>'}</td>
+                  <td>${p.bagSize ? `<span class="cell-sub">${esc(p.bagSize)}</span>` : '<span style="color:var(--subtle)">—</span>'}</td>
+                  <td>${esc(p.unit || 'Nos')}</td>
+                  <td class="num"><strong>${money(p.rate)}</strong></td>
+                  <td class="num"><span class="chip tnum">${Number(p.gst ?? 0)}%</span></td>
+                  <td><div class="row-actions">
+                    <button type="button" class="btn btn-icon sm btn-ghost" data-editproduct="${esc(p.id)}" title="Edit">${ic('edit', 'ic-sm')}</button>
+                    <button type="button" class="btn btn-icon sm btn-ghost" style="color:var(--bad)" data-delproduct="${esc(p.id)}" title="Delete">${ic('trash', 'ic-sm')}</button>
+                  </div></td>
+                </tr>`;
+              }
+              if (isGgOther) {
+                return `<tr>
+                  <td><div class="cell-primary">${esc(p.description || p.name)}</div></td>
+                  <td>${p.code || p.hsn ? `<div class="actions" style="gap:4px">${p.code ? `<span class="chip tnum">${esc(p.code)}</span>` : ''}${p.hsn ? `<span class="chip brand tnum">HSN ${esc(p.hsn)}</span>` : ''}</div>` : '<span style="color:var(--subtle)">—</span>'}</td>
+                  <td>${esc(p.unit || 'Nos')}</td>
+                  <td class="num"><strong>${money(p.rate)}</strong></td>
+                  <td class="num"><span class="chip tnum">${Number(p.gst ?? 0)}%</span></td>
+                  <td><div class="row-actions">
+                    <button type="button" class="btn btn-icon sm btn-ghost" data-editproduct="${esc(p.id)}" title="Edit">${ic('edit', 'ic-sm')}</button>
+                    <button type="button" class="btn btn-icon sm btn-ghost" style="color:var(--bad)" data-delproduct="${esc(p.id)}" title="Delete">${ic('trash', 'ic-sm')}</button>
+                  </div></td>
+                </tr>`;
+              }
               const safeSrc = hasImg ? safeImgSrc(p.image) : '';
               return `<tr>
                 <td>
@@ -1988,14 +2055,19 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       ${slice
         .map((p) => {
           const safeSrc = hasImg ? safeImgSrc(p.image) : '';
+          const metaLine = isGgPlant
+            ? [p.height ? `Height: ${p.height}` : '', p.bagSize ? `Bag: ${p.bagSize}` : ''].filter(Boolean).join(' · ')
+            : isGgOther
+            ? ''
+            : p.sizeWeight || '';
           return `<div class="m-card">
             <div class="m-card-top">
               <div class="cell-flex">
                 ${safeSrc ? `<img class="param-thumb-sm" src="${esc(safeSrc)}" alt="">` : ''}
                 <div style="min-width:0">
-                  <div class="m-card-title">${esc(p.name)}</div>
-                  ${p.sizeWeight ? `<div class="m-card-sub" style="font-weight:600">${esc(p.sizeWeight)}</div>` : ''}
-                  ${p.description ? `<div class="m-card-sub">${esc(p.description)}</div>` : ''}
+                  <div class="m-card-title">${esc(isGgOther ? p.description || p.name : p.name)}</div>
+                  ${metaLine ? `<div class="m-card-sub" style="font-weight:600">${esc(metaLine)}</div>` : ''}
+                  ${!isGgPlant && !isGgOther && p.description ? `<div class="m-card-sub">${esc(p.description)}</div>` : ''}
                 </div>
               </div>
               <span class="chip tnum">${Number(p.gst ?? 0)}% GST</span>
@@ -2353,14 +2425,28 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       });
   }
 
-  function itemRowsHtml(items) {
+  function itemRowsHtml(items, opts = {}) {
+    const bucket = opts.bucket === 'otherItems' ? 'otherItems' : 'items';
+    const isGg = Boolean(opts.isGg);
+    const isOther = bucket === 'otherItems';
+    const targetCo = opts.company || company;
+    const emptyLabel = isOther
+      ? 'No additional services or charges yet. Click <strong>Add other item</strong> below.'
+      : isGg
+      ? 'No plants added yet. Click <strong>Add plant</strong> below.'
+      : 'No line items yet. Click <strong>Add line item</strong> below.';
     if (!items.length) {
       return `<div class="empty-state" style="padding:22px 12px;border:1px dashed var(--line-strong);border-radius:var(--r-md)">
-        <p>No line items yet. Click <strong>Add line item</strong> below.</p>
+        <p>${emptyLabel}</p>
       </div>`;
     }
-    const prods = db.products.filter((p) => p.company === company);
-    const hasImg = company === 'alliance';
+    const prods = db.products.filter((p) => {
+      if (p.company !== targetCo) return false;
+      if (!isGg) return true;
+      return isOther ? p.itemType === 'other' : p.itemType !== 'other';
+    });
+    const hasImg = targetCo === 'alliance';
+    const idPfx = isOther ? 'oth' : 'ln';
     return items
       .map((x, i) => {
         const linked = prods.find((p) => p.id === x.productId || (x.name && p.name === x.name));
@@ -2375,60 +2461,74 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         const nameOpts = prods.map((p) => ({
           value: p.id,
           title: p.name,
-          sub: `${money(p.rate)} · ${Number(p.gst ?? 0)}% GST${p.description ? ' · ' + p.description : ''}`,
+          sub: isGg && !isOther
+            ? `${money(p.rate)}${p.height ? ' · ' + p.height : ''}${p.bagSize ? ' · ' + p.bagSize : ''}`
+            : `${money(p.rate)} · ${Number(p.gst ?? 0)}% GST${p.description ? ' · ' + p.description : ''}`,
           img: hasImg ? p.image || '' : '',
           selected: linked ? linked.id === p.id : false
         }));
         const imgRow = hasImg
           ? `<div class="param-img-row">
               ${imgSrc ? `<img class="param-thumb-sm" src="${esc(imgSrc)}" alt="">` : ''}
-              <label class="btn btn-sm" for="lineImg_${i}">${ic('image', 'ic-sm')}<span>${imgSrc ? 'Change image' : 'Add image'}</span></label>
-              <input id="lineImg_${i}" data-lineimg="${i}" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hide">
-              ${imgSrc ? `<button type="button" class="btn btn-sm btn-danger" data-clearlineimg="${i}">Remove</button>` : ''}
+              <label class="btn btn-sm" for="lineImg_${idPfx}_${i}">${ic('image', 'ic-sm')}<span>${imgSrc ? 'Change image' : 'Add image'}</span></label>
+              <input id="lineImg_${idPfx}_${i}" data-lineimg="${i}" data-bucket="${bucket}" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hide">
+              ${imgSrc ? `<button type="button" class="btn btn-sm btn-danger" data-clearlineimg="${i}" data-bucket="${bucket}">Remove</button>` : ''}
             </div>`
           : '';
+        const metaRow = isGg
+          ? isOther
+            ? ''
+            : `<div class="form-grid" style="margin-top:8px">
+                <div class="field"><label>Height</label><input type="text" data-item="height" data-bucket="${bucket}" data-i="${i}" value="${esc(x.height || linked?.height || '')}" placeholder="e.g. 3 ft"></div>
+                <div class="field"><label>Bag Size</label><input type="text" data-item="bagSize" data-bucket="${bucket}" data-i="${i}" value="${esc(x.bagSize || linked?.bagSize || '')}" placeholder="e.g. Nursery Bag"></div>
+              </div>`
+          : `<div class="field" style="margin-top:8px">
+              <label>Size &amp; Weight</label>
+              <input type="text" data-item="sizeWeight" data-bucket="${bucket}" data-i="${i}" value="${esc(x.sizeWeight || linked?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx.">
+            </div>`;
+        const rowTitle = isOther ? `Other #${i + 1}` : isGg ? `Plant #${i + 1}` : `Item #${i + 1}`;
+        const nameTitle = isOther ? 'Service / Charge name' : isGg ? 'Plant name' : 'Product / Parameter name';
+        const createLabel = isOther ? 'Create new service / other item' : isGg ? 'Create new plant' : 'Create new catalogue item';
+        const defaultGst = isGg && !isOther ? 0 : 18;
 
-        return `<div class="line-item" data-line-idx="${i}">
+        return `<div class="line-item" data-line-idx="${i}" data-bucket="${bucket}">
           <div class="line-item-head">
-            <span class="line-num">Item #${i + 1}</span>
+            <span class="line-num">${rowTitle}</span>
             <div class="actions" style="gap:6px">
-              <span class="line-amount-pill" data-rowtotal="${i}">${money(rowTotal)}</span>
-              <button type="button" class="btn btn-icon sm btn-ghost" data-dupitem="${i}" title="Duplicate row" aria-label="Duplicate row">${ic('copy', 'ic-sm')}</button>
-              <button type="button" class="btn btn-icon sm btn-ghost" style="color:var(--bad)" data-removeitem="${i}" title="Remove row" aria-label="Remove row">${ic('trash', 'ic-sm')}</button>
+              <span class="line-amount-pill" data-rowtotal="${bucket}-${i}">${money(rowTotal)}</span>
+              <button type="button" class="btn btn-icon sm btn-ghost" data-dupitem="${i}" data-bucket="${bucket}" title="Duplicate row" aria-label="Duplicate row">${ic('copy', 'ic-sm')}</button>
+              <button type="button" class="btn btn-icon sm btn-ghost" style="color:var(--bad)" data-removeitem="${i}" data-bucket="${bucket}" title="Remove row" aria-label="Remove row">${ic('trash', 'ic-sm')}</button>
             </div>
           </div>
           <div class="line-top">
             <div class="field">
-              <label>Product / Parameter name</label>
-              <div class="qdd" data-dd="name" data-i="${i}">
+              <label>${nameTitle}</label>
+              <div class="qdd" data-dd="name" data-bucket="${bucket}" data-i="${i}">
                 <div class="qdd-inputwrap">
-                  <input type="text" class="qdd-input" data-item-search="${i}" value="${esc(nameLabel)}" placeholder="Search catalogue or type custom…" autocomplete="off">
+                  <input type="text" class="qdd-input" data-item-search="${i}" data-bucket="${bucket}" value="${esc(nameLabel)}" placeholder="Search catalogue or type custom…" autocomplete="off">
                   <button type="button" class="qdd-toggle" aria-label="Toggle product list" aria-expanded="false">${ic('chevDown', 'ic-sm')}</button>
                 </div>
                 <div class="qdd-menu">
-                  <button type="button" class="qdd-create" data-createparam="${i}">${ic('plus', 'ic-sm')}<span>Create new catalogue item</span></button>
+                  <button type="button" class="qdd-create" data-createparam="${i}" data-bucket="${bucket}">${ic('plus', 'ic-sm')}<span>${createLabel}</span></button>
                   <div class="qdd-list">${ddOptionsHtml(nameOpts, prods.length, 'No saved items yet. Click above to create one.')}</div>
                 </div>
               </div>
             </div>
             <div class="field">
               <label>Description / Specification</label>
-              <input type="text" data-item="description" data-i="${i}" value="${esc(descLabel)}" placeholder="Material, grade, finish or scope">
+              <input type="text" data-item="description" data-bucket="${bucket}" data-i="${i}" value="${esc(descLabel)}" placeholder="${isOther ? 'Scope, trips, quantity details…' : 'Botanical note, finish or grade'}">
             </div>
           </div>
-          <div class="field" style="margin-top:8px">
-            <label>Size &amp; Weight</label>
-            <input type="text" data-item="sizeWeight" data-i="${i}" value="${esc(x.sizeWeight || linked?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx.">
-          </div>
+          ${metaRow}
           ${imgRow}
           <div class="line-nums">
-          <div class="field"><label>Qty</label><input data-item="qty" data-i="${i}" type="number" min="0" step="0.01" value="${x.qty ?? 1}"></div>
-          <div class="field"><label>Unit</label><input data-item="unit" data-i="${i}" value="${esc(x.unit || 'Nos')}" placeholder="Nos"></div>
-          <div class="field"><label>Rate (₹)</label><input data-item="rate" data-i="${i}" type="number" min="0" step="0.01" value="${x.rate ?? 0}"></div>
-          <div class="field"><label>Disc (%)</label><input data-item="discount" data-i="${i}" type="number" min="0" max="100" step="0.1" value="${x.discount ?? 0}"></div>
-          <div class="field"><label>GST (%)</label><input data-item="gst" data-i="${i}" type="number" min="0" max="100" step="0.1" value="${x.gst ?? 18}"></div>
+          <div class="field"><label>Qty</label>${isOther ? `<input data-item="qty" data-bucket="${bucket}" data-i="${i}" type="text" inputmode="decimal" placeholder="-" value="${x.unit === '-' && Number(x.qty) === 1 ? '-' : (x.qty ?? '-')}">` : `<input data-item="qty" data-bucket="${bucket}" data-i="${i}" type="number" min="0" step="0.01" value="${x.qty ?? 1}">`}</div>
+          <div class="field"><label>Unit</label><input data-item="unit" data-bucket="${bucket}" data-i="${i}" value="${esc(x.unit || (isOther ? '-' : 'Nos'))}" placeholder="${isOther ? '-' : 'Nos'}"></div>
+          <div class="field"><label>Rate (₹)</label><input data-item="rate" data-bucket="${bucket}" data-i="${i}" type="number" min="0" step="0.01" value="${x.rate ?? 0}"></div>
+          <div class="field"><label>Disc (%)</label><input data-item="discount" data-bucket="${bucket}" data-i="${i}" type="number" min="0" max="100" step="0.1" value="${x.discount ?? 0}"></div>
+          <div class="field"><label>GST (%)</label><input data-item="gst" data-bucket="${bucket}" data-i="${i}" type="number" min="0" max="100" step="0.1" value="${x.gst ?? defaultGst}"></div>
         </div>
-        <div class="line-calc-hint" data-rowhint="${i}">Taxable ${money(base - discAmt)} + GST ${money(taxAmt)}</div>
+        <div class="line-calc-hint" data-rowhint="${bucket}-${i}">Taxable ${money(base - discAmt)} + GST ${money(taxAmt)}</div>
         </div>`;
       })
       .join('');
@@ -2436,14 +2536,16 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
   async function quoteModal(q, prefillClient = null) {
     editing = q || null;
-    const co = companyData();
+    const targetCo = q?.company || company;
+    const isGgQuote = targetCo === 'green-gallery';
+    const co = companyDataFor(targetCo);
     const defBank = defaultBankFor(co);
     const savedBanks = companyBanks(co);
     const current = q
       ? JSON.parse(JSON.stringify(q))
       : {
           id: await allocateId(),
-          company,
+          company: targetCo,
           created: new Date().toISOString(),
           status: 'Pending',
           clientCompany: prefillClient?.companyName || prefillClient?.name || '',
@@ -2455,7 +2557,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           subject: '',
           due: defaultDue(),
           paymentTerms: '',
-          items: [{ productId: '', name: '', description: '', sizeWeight: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: 18 }],
+          items: [{ productId: '', name: '', description: '', sizeWeight: '', height: '', bagSize: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: isGgQuote ? 0 : 18 }],
+          otherItems: [],
           extra: 0,
           roundoff: 0,
           overallDiscount: 0,
@@ -2468,7 +2571,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           custom: {}
         };
     if (!Array.isArray(current.items)) current.items = [];
+    if (!Array.isArray(current.otherItems)) current.otherItems = [];
     let items = JSON.parse(JSON.stringify(current.items));
+    let otherItems = JSON.parse(JSON.stringify(current.otherItems));
     let paymentTerms = current.paymentTerms || '';
     let noteTemplate = '';
     let termTemplate = '';
@@ -2562,12 +2667,25 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
           <section class="q-section">
             <div class="q-sec-head">
-              <h3 class="q-sec-title">${ic('box', 'ic-sm')}Line Items & Parameters</h3>
+              <h3 class="q-sec-title">${ic('box', 'ic-sm')}${isGgQuote ? 'Plants & Nursery Items (Table 1)' : 'Line Items & Parameters'}</h3>
               <span class="chip tnum" id="itemCountBadge">${items.length} ${items.length === 1 ? 'row' : 'rows'}</span>
             </div>
-            <div id="quoteItems">${itemRowsHtml(items)}</div>
-            <button type="button" class="btn btn-soft" id="addLine" style="width:100%;margin-top:4px">${ic('plus', 'ic-sm')}<span>Add line item</span></button>
+            <div id="quoteItems">${itemRowsHtml(items, { bucket: 'items', isGg: isGgQuote, company: targetCo })}</div>
+            <button type="button" class="btn btn-soft" id="addLine" style="width:100%;margin-top:4px">${ic('plus', 'ic-sm')}<span>${isGgQuote ? 'Add plant' : 'Add line item'}</span></button>
           </section>
+
+          ${
+            isGgQuote
+              ? `<section class="q-section">
+                  <div class="q-sec-head">
+                    <h3 class="q-sec-title">${ic('receipt', 'ic-sm')}Others — Services, Labour &amp; Material (Table 2)</h3>
+                    <span class="chip tnum" id="otherItemCountBadge">${otherItems.length} ${otherItems.length === 1 ? 'row' : 'rows'}</span>
+                  </div>
+                  <div id="quoteOtherItems">${itemRowsHtml(otherItems, { bucket: 'otherItems', isGg: true, company: targetCo })}</div>
+                  <button type="button" class="btn btn-soft" id="addOtherLine" style="width:100%;margin-top:4px">${ic('plus', 'ic-sm')}<span>Add other item</span></button>
+                </section>`
+              : ''
+          }
 
           <section class="q-section">
             <div class="q-sec-head">
@@ -2760,25 +2878,43 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       });
     };
 
-    const linkProduct = (idx, prod) => {
-      items[idx] = {
-        ...items[idx],
+    const getArr = (bucket) => (bucket === 'otherItems' ? otherItems : items);
+    const linkProduct = (bucket, idx, prod) => {
+      const arr = getArr(bucket);
+      arr[idx] = {
+        ...arr[idx],
         productId: prod.id,
         name: prod.name,
         description: prod.description || '',
         sizeWeight: prod.sizeWeight || '',
-        image: company === 'alliance' ? prod.image || '' : '',
+        height: prod.height || '',
+        bagSize: prod.bagSize || '',
+        image: targetCo === 'alliance' ? prod.image || '' : '',
         unit: prod.unit || 'Nos',
         rate: prod.rate,
         gst: prod.gst,
         hsn: prod.hsn || ''
       };
-      redraw();
+      redraw(bucket);
+    };
+
+    const sumBucket = (arr) => {
+      let taxable = 0;
+      let tax = 0;
+      for (const it of arr) {
+        const base = safeNum(it.qty) * safeNum(it.rate);
+        const d = (base * safeNum(it.discount, 0, 100)) / 100;
+        const tx = ((base - d) * safeNum(it.gst, 0, 100)) / 100;
+        taxable += base - d;
+        tax += tx;
+      }
+      return { taxable, tax, total: taxable + tax };
     };
 
     const updateTotals = () => {
       const temp = {
         items,
+        otherItems,
         extra: safeNum($('#qExtra', m).value),
         roundoff: Number($('#qRound', m).value) || 0,
         overallDiscount: safeNum($('#qOverallDisc', m).value, 0, 100)
@@ -2789,22 +2925,34 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       const same = isSameState(clientState, co.state);
 
       // Update per-row live amount pills & taxable/GST breakdown without destroying focus
-      items.forEach((it, idx) => {
-        const pill = m.querySelector(`[data-rowtotal="${idx}"]`);
-        if (pill) pill.textContent = money(it.amount || 0);
-        const hint = m.querySelector(`[data-rowhint="${idx}"]`);
-        if (hint) {
-          const base = safeNum(it.qty) * safeNum(it.rate);
-          const discAmt = base * (safeNum(it.discount, 0, 100) / 100);
-          const taxAmt = (base - discAmt) * (safeNum(it.gst, 0, 100) / 100);
-          hint.textContent = `Taxable ${money(base - discAmt)} + GST ${money(taxAmt)}`;
-        }
-      });
+      const refreshBucketPills = (bucket, arr) => {
+        arr.forEach((it, idx) => {
+          const pill = m.querySelector(`[data-rowtotal="${bucket}-${idx}"]`);
+          if (pill) pill.textContent = money(it.amount || 0);
+          const hint = m.querySelector(`[data-rowhint="${bucket}-${idx}"]`);
+          if (hint) {
+            const base = safeNum(it.qty) * safeNum(it.rate);
+            const discAmt = base * (safeNum(it.discount, 0, 100) / 100);
+            const taxAmt = (base - discAmt) * (safeNum(it.gst, 0, 100) / 100);
+            hint.textContent = `Taxable ${money(base - discAmt)} + GST ${money(taxAmt)}`;
+          }
+        });
+      };
+      refreshBucketPills('items', items);
+      if (isGgQuote) refreshBucketPills('otherItems', otherItems);
 
       const badge = $('#taxModeBadge', m);
       if (badge) badge.textContent = same ? 'CGST + SGST' : 'IGST';
 
-      const rowsHtml = `<div class="sum-row"><span>Subtotal</span><b>${money(c.sub)}</b></div>
+      const plantsSum = isGgQuote ? sumBucket(items) : null;
+      const othersSum = isGgQuote ? sumBucket(otherItems) : null;
+
+      const rowsHtml = `${
+        isGgQuote
+          ? `<div class="sum-row sub-indent"><span>Plants (${items.length})</span><b>${money(plantsSum.taxable)}</b></div>
+             <div class="sum-row sub-indent"><span>Others (${otherItems.length})</span><b>${money(othersSum.taxable)}</b></div>`
+          : ''
+      }<div class="sum-row"><span>Subtotal</span><b>${money(c.sub)}</b></div>
         ${c.disc > 0 ? `<div class="sum-row deduct"><span>Line discounts</span><b>− ${money(c.disc)}</b></div>` : ''}
         <div class="sum-row"><span>Taxable value</span><b>${money(c.taxable)}</b></div>
         ${totals.overallDiscountAmount > 0 ? `<div class="sum-row deduct"><span>Overall discount (${safeNum(temp.overallDiscount, 0, 100)}%)</span><b>− ${money(totals.overallDiscountAmount)}</b></div>` : ''}
@@ -2825,34 +2973,53 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       if (mg) mg.textContent = money(totals.total);
       const icb = $('#itemCountBadge', m);
       if (icb) icb.textContent = `${items.length} ${items.length === 1 ? 'row' : 'rows'}`;
+      const oicb = $('#otherItemCountBadge', m);
+      if (oicb) oicb.textContent = `${otherItems.length} ${otherItems.length === 1 ? 'row' : 'rows'}`;
       return totals;
     };
 
-    const bindItems = () => {
-      const box = $('#quoteItems', m);
-      const prods = db.products.filter((p) => p.company === company);
-      const hasImg = company === 'alliance';
+    const bindBucket = (bucket, containerSel) => {
+      const box = $(containerSel, m);
+      if (!box) return;
+      const arr = getArr(bucket);
+      const isOther = bucket === 'otherItems';
+      const prods = db.products.filter((p) => {
+        if (p.company !== targetCo) return false;
+        if (!isGgQuote) return true;
+        return isOther ? p.itemType === 'other' : p.itemType !== 'other';
+      });
+      const hasImg = targetCo === 'alliance';
 
       $$('[data-item]', box).forEach((el) => {
         el.oninput = () => {
           const i = +el.dataset.i;
           const k = el.dataset.item;
-          if (k === 'unit' || k === 'description' || k === 'sizeWeight') items[i][k] = el.value;
-          else items[i][k] = el.value === '' ? 0 : Number(el.value);
+          if (k === 'unit' || k === 'description' || k === 'sizeWeight' || k === 'height' || k === 'bagSize') arr[i][k] = el.value;
+          else if (k === 'qty' && isOther) {
+            const raw = String(el.value || '').trim();
+            if (!raw || raw === '-') {
+              arr[i].qty = 1;
+              arr[i].unit = '-';
+            } else {
+              const num = Number(raw);
+              arr[i].qty = Number.isFinite(num) && num >= 0 ? num : 0;
+              if (arr[i].unit === '-') arr[i].unit = 'Nos';
+            }
+          } else arr[i][k] = el.value === '' ? 0 : Number(el.value);
           updateTotals();
         };
       });
       $$('[data-removeitem]', box).forEach((b) => {
         b.onclick = () => {
-          items.splice(+b.dataset.removeitem, 1);
-          redraw();
+          arr.splice(+b.dataset.removeitem, 1);
+          redraw(bucket);
         };
       });
       $$('[data-dupitem]', box).forEach((b) => {
         b.onclick = () => {
           const idx = +b.dataset.dupitem;
-          items.splice(idx + 1, 0, JSON.parse(JSON.stringify(items[idx])));
-          redraw();
+          arr.splice(idx + 1, 0, JSON.parse(JSON.stringify(arr[idx])));
+          redraw(bucket);
           toast('Line item duplicated');
         };
       });
@@ -2862,16 +3029,16 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           const i = +inp.dataset.lineimg;
           if (!f) return;
           readImg(f, (url) => {
-            items[i].image = url;
-            redraw();
+            arr[i].image = url;
+            redraw(bucket);
           });
           e.target.value = '';
         };
       });
       $$('[data-clearlineimg]', box).forEach((b) => {
         b.onclick = () => {
-          items[+b.dataset.clearlineimg].image = '';
-          redraw();
+          arr[+b.dataset.clearlineimg].image = '';
+          redraw(bucket);
         };
       });
 
@@ -2881,14 +3048,14 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             e.stopPropagation();
             closeAllDropdowns();
             const prod = prods.find((p) => p.id === opt.dataset.val);
-            if (prod) linkProduct(idx, prod);
+            if (prod) linkProduct(bucket, idx, prod);
           };
         });
       };
       bindDropdowns(box, (dd, val) => {
         const idx = +dd.dataset.i;
         const prod = prods.find((p) => p.id === val);
-        if (prod) linkProduct(idx, prod);
+        if (prod) linkProduct(bucket, idx, prod);
       });
       $$('[data-item-search]', box).forEach((inp) => {
         const idx = +inp.dataset.itemSearch;
@@ -2906,9 +3073,11 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           const opts = filtered.map((p) => ({
             value: p.id,
             title: p.name,
-            sub: `${money(p.rate)} · ${Number(p.gst ?? 0)}% GST${p.description ? ' · ' + p.description : ''}`,
+            sub: isGgQuote && !isOther
+              ? `${money(p.rate)}${p.height ? ' · ' + p.height : ''}${p.bagSize ? ' · ' + p.bagSize : ''}`
+              : `${money(p.rate)} · ${Number(p.gst ?? 0)}% GST${p.description ? ' · ' + p.description : ''}`,
             img: hasImg ? p.image || '' : '',
-            selected: items[idx].productId === p.id
+            selected: arr[idx].productId === p.id
           }));
           dd.querySelector('.qdd-list').innerHTML = ddOptionsHtml(
             opts,
@@ -2931,10 +3100,10 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           refreshList(inp.value);
         };
         inp.oninput = () => {
-          items[idx].name = inp.value;
-          if (items[idx].productId) {
-            const linked = prods.find((p) => p.id === items[idx].productId);
-            if (!linked || linked.name !== inp.value) items[idx].productId = '';
+          arr[idx].name = inp.value;
+          if (arr[idx].productId) {
+            const linked = prods.find((p) => p.id === arr[idx].productId);
+            if (!linked || linked.name !== inp.value) arr[idx].productId = '';
           }
           closeAllDropdowns(dd);
           dd.classList.add('open');
@@ -2947,14 +3116,28 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           e.stopPropagation();
           closeAllDropdowns();
           const idx = +b.dataset.createparam;
-          openCreateParameterModal((prod) => linkProduct(idx, prod), items[idx]?.name || '');
+          openCreateParameterModal((prod) => linkProduct(bucket, idx, prod), arr[idx]?.name || '', isGgQuote ? (isOther ? 'other' : 'plant') : undefined);
         };
       });
     };
 
-    const redraw = () => {
-      $('#quoteItems', m).innerHTML = itemRowsHtml(items);
-      bindItems();
+    const bindItems = () => {
+      bindBucket('items', '#quoteItems');
+      if (isGgQuote) bindBucket('otherItems', '#quoteOtherItems');
+    };
+
+    const redraw = (bucket = 'all') => {
+      if (bucket === 'all' || bucket === 'items') {
+        $('#quoteItems', m).innerHTML = itemRowsHtml(items, { bucket: 'items', isGg: isGgQuote, company: targetCo });
+        bindBucket('items', '#quoteItems');
+      }
+      if (isGgQuote && (bucket === 'all' || bucket === 'otherItems')) {
+        const oBox = $('#quoteOtherItems', m);
+        if (oBox) {
+          oBox.innerHTML = itemRowsHtml(otherItems, { bucket: 'otherItems', isGg: true, company: targetCo });
+          bindBucket('otherItems', '#quoteOtherItems');
+        }
+      }
       updateTotals();
     };
 
@@ -2975,15 +3158,26 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     }
 
     $('#addLine', m).onclick = () => {
-      items.push({ productId: '', name: '', description: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: 18 });
-      redraw();
-      const last = m.querySelector(`[data-item-search="${items.length - 1}"]`);
+      items.push({ productId: '', name: '', description: '', sizeWeight: '', height: '', bagSize: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: isGgQuote ? 0 : 18 });
+      redraw('items');
+      const last = m.querySelector(`#quoteItems [data-item-search="${items.length - 1}"]`);
       last?.focus();
     };
+
+    const addOtherBtn = $('#addOtherLine', m);
+    if (addOtherBtn) {
+      addOtherBtn.onclick = () => {
+        otherItems.push({ productId: '', name: '', description: '', sizeWeight: '', height: '', bagSize: '', image: '', qty: 1, unit: '-', rate: 0, discount: 0, gst: 18 });
+        redraw('otherItems');
+        const last = m.querySelector(`#quoteOtherItems [data-item-search="${otherItems.length - 1}"]`);
+        last?.focus();
+      };
+    }
 
     $('#autoRoundBtn', m).onclick = () => {
       const temp = {
         items,
+        otherItems,
         extra: safeNum($('#qExtra', m).value),
         roundoff: 0,
         overallDiscount: safeNum($('#qOverallDisc', m).value, 0, 100)
@@ -3023,7 +3217,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         showFieldError(clientInput, 'Client / company name is required');
         return false;
       }
-      if (!items.length) {
+      if (!items.length && !otherItems.length) {
         toast('Add at least one line item before saving.', 'warn');
         return false;
       }
@@ -3055,6 +3249,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             ifsc: $('#qIfsc', m).value.trim(),
             custom: customObj,
             items: JSON.parse(JSON.stringify(items)),
+            otherItems: isGgQuote ? JSON.parse(JSON.stringify(otherItems)) : [],
             extra: safeNum($('#qExtra', m).value),
             roundoff: Number($('#qRound', m).value) || 0,
             overallDiscount: safeNum($('#qOverallDisc', m).value, 0, 100),
@@ -3157,6 +3352,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const customEntries = Object.entries(q.custom || {}).filter(([, v]) => String(v || '').trim());
 
     const isAllianceDoc = (q.company || company) === 'alliance';
+    const isGgDoc = (q.company || company) === 'green-gallery';
+    const ggPlants = isGgDoc ? (live.items || []) : [];
+    const ggOthers = isGgDoc ? (live.otherItems || []) : [];
+    const ggHasAnyDisc = isGgDoc && [...ggPlants, ...ggOthers].some((x) => safeNum(x.discount) > 0);
+    const ggSectionSubtotal = (arr) => arr.reduce((acc, x) => acc + safeNum(x.qty) * safeNum(x.rate) * (1 - safeNum(x.discount, 0, 100) / 100), 0);
+    const ggPlantsSub = ggSectionSubtotal(ggPlants);
+    const ggOthersSub = ggSectionSubtotal(ggOthers);
     const siteVal = q.custom?.delivery || q.clientState || q.clientAddress || '—';
     const fmtSlashDate = (d) => {
       const dt = new Date(d);
@@ -3164,7 +3366,181 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       return dt.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
     };
 
-    const docHtml = isAllianceDoc
+    const ggDocHtml = `<div class="quote-paper" id="printQuote" data-quote-theme="green-gallery">
+      <div class="qp-accent-bar"></div>
+      <div class="qp-inner">
+        <div class="qp-header">
+          <div>
+            <img class="qp-logo" src="/green-gallery-logo.png" alt="${esc(c.name)}">
+            <h2 class="qp-company-name">${esc(c.name)}</h2>
+            <div class="qp-company-meta">
+              ${c.address ? `${esc(c.address)}<br>` : ''}
+              ${c.state ? `State: ${esc(c.state)}<br>` : ''}
+              ${c.phone || c.email ? `${[c.phone ? 'P: ' + esc(c.phone) : '', c.email ? 'E: ' + esc(c.email) : ''].filter(Boolean).join(' · ')}<br>` : ''}
+              ${c.gstin ? `<b>GSTIN:</b> ${esc(c.gstin)}` : ''}
+            </div>
+          </div>
+          <div class="qp-doc-right">
+            <div class="qp-doc-title">QUOTATION</div>
+            <table class="qp-meta-table">
+              <tr><td>Quote No</td><td>${esc(q.id)}</td></tr>
+              <tr><td>Date</td><td>${fmtDate(q.created)}</td></tr>
+              <tr><td>Valid Until</td><td>${q.due ? fmtDate(q.due) : '—'}</td></tr>
+            </table>
+          </div>
+        </div>
+        <div class="qp-metallic-line"></div>
+
+        <div class="qp-parties">
+          <div class="qp-party-box">
+            <h4>Bill To</h4>
+            <p class="qp-party-name">${esc(recipient)}</p>
+            ${q.clientAddress ? `<p>${esc(q.clientAddress)}</p>` : ''}
+            ${q.clientState ? `<p>State: ${esc(q.clientState)}</p>` : ''}
+            ${q.clientPhone ? `<p>P: ${esc(q.clientPhone)}</p>` : ''}
+            ${q.clientEmail ? `<p>E: ${esc(q.clientEmail)}</p>` : ''}
+            ${q.clientGstin ? `<p><b>GSTIN:</b> ${esc(q.clientGstin)}</p>` : ''}
+          </div>
+          <div class="qp-party-box">
+            <h4>From</h4>
+            <p class="qp-party-name">${esc(c.name)}</p>
+            ${c.address ? `<p>${esc(c.address)}</p>` : ''}
+            ${c.state ? `<p>State: ${esc(c.state)}</p>` : ''}
+            ${c.phone ? `<p>P: ${esc(c.phone)}</p>` : ''}
+            ${c.email ? `<p>E: ${esc(c.email)}</p>` : ''}
+            ${c.gstin ? `<p><b>GSTIN:</b> ${esc(c.gstin)}</p>` : ''}
+          </div>
+        </div>
+
+        ${q.subject ? `<div class="qp-subject"><b>Subject:</b> ${esc(q.subject)}</div>` : ''}
+
+        ${
+          ggPlants.length
+            ? `<div class="qp-section-heading">Plants</div>
+              <table class="qp-table qp-clean">
+                <thead>
+                  <tr>
+                    <th style="width:${ggHasAnyDisc ? '30%' : '34%'}">Product</th>
+                    <th class="ctr" style="width:12%">Height</th>
+                    <th class="ctr" style="width:13%">Bag Size</th>
+                    <th class="ctr" style="width:11%">Quantity</th>
+                    <th class="num" style="width:14%">Rate per nos</th>
+                    ${ggHasAnyDisc ? '<th class="ctr" style="width:7%">Disc</th>' : ''}
+                    <th class="num" style="width:16%">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ggPlants
+                    .map((x) => {
+                      const lineTaxable = safeNum(x.qty) * safeNum(x.rate) * (1 - safeNum(x.discount, 0, 100) / 100);
+                      return `<tr>
+                        <td><b>${esc(x.name || x.description || 'Plant')}</b>${x.description && x.name ? `<div class="qp-item-desc">${esc(x.description)}</div>` : ''}${x.hsn ? `<div style="font-size:9.5px;color:#64748b;margin-top:2px">HSN: ${esc(x.hsn)}</div>` : ''}</td>
+                        <td class="ctr">${esc(x.height || '—')}</td>
+                        <td class="ctr">${esc(x.bagSize || '—')}</td>
+                        <td class="ctr">${x.qty} ${esc(x.unit || 'Nos')}</td>
+                        <td class="num">${money(x.rate)}</td>
+                        ${ggHasAnyDisc ? `<td class="ctr">${x.discount ? x.discount + '%' : '—'}</td>` : ''}
+                        <td class="num"><b>${money(lineTaxable)}</b></td>
+                      </tr>`;
+                    })
+                    .join('')}
+                  <tr class="qp-sub-row">
+                    <td colspan="${ggHasAnyDisc ? 6 : 5}" style="text-align:right">Plants Subtotal</td>
+                    <td class="num">${money(ggPlantsSub)}</td>
+                  </tr>
+                </tbody>
+              </table>`
+            : ''
+        }
+
+        ${
+          ggOthers.length
+            ? `<div class="qp-section-heading">Others</div>
+              <table class="qp-table qp-clean">
+                <thead>
+                  <tr>
+                    <th style="width:${ggHasAnyDisc ? '23%' : '26%'}">Name</th>
+                    <th style="width:${ggHasAnyDisc ? '28%' : '31%'}">Description</th>
+                    <th class="ctr" style="width:13%">Quantity</th>
+                    <th class="num" style="width:14%">Rate per nos</th>
+                    ${ggHasAnyDisc ? '<th class="ctr" style="width:7%">Disc</th>' : ''}
+                    <th class="num" style="width:16%">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ggOthers
+                    .map((x) => {
+                      const lineTaxable = safeNum(x.qty) * safeNum(x.rate) * (1 - safeNum(x.discount, 0, 100) / 100);
+                      const qtyText = x.unit === '-' && (!x.qty || Number(x.qty) === 1) ? '-' : `${x.qty}${x.unit && x.unit !== '-' ? ' ' + esc(x.unit) : ''}`;
+                      return `<tr>
+                        <td><b>${esc(x.name || 'Service / Charge')}</b>${x.hsn ? `<div style="font-size:9.5px;color:#64748b;margin-top:2px">SAC/HSN: ${esc(x.hsn)}</div>` : ''}</td>
+                        <td>${esc(x.description || '—')}</td>
+                        <td class="ctr">${qtyText}</td>
+                        <td class="num">${money(x.rate)}</td>
+                        ${ggHasAnyDisc ? `<td class="ctr">${x.discount ? x.discount + '%' : '—'}</td>` : ''}
+                        <td class="num"><b>${money(lineTaxable)}</b></td>
+                      </tr>`;
+                    })
+                    .join('')}
+                  <tr class="qp-sub-row">
+                    <td colspan="${ggHasAnyDisc ? 5 : 4}" style="text-align:right">Others Subtotal</td>
+                    <td class="num">${money(ggOthersSub)}</td>
+                  </tr>
+                </tbody>
+              </table>`
+            : ''
+        }
+
+        <div class="qp-bottom-grid">
+          <div class="qp-tax-note">
+            <b>Tax Summary (${same ? 'Intra-State' : 'Inter-State'})</b><br>
+            ${same ? `CGST: ${money(lc.tax / 2)} · SGST: ${money(lc.tax / 2)}` : `IGST: ${money(lc.tax)}`}<br>
+            All applicable taxes shown above are included in the grand total.
+          </div>
+          <div class="qp-totals">
+            <div class="qp-trow"><span>Subtotal</span><b>${money(lc.sub)}</b></div>
+            ${lc.disc > 0 ? `<div class="qp-trow"><span>Line Discount</span><b>− ${money(lc.disc)}</b></div>` : ''}
+            <div class="qp-trow"><span>Taxable Value</span><b>${money(lc.taxable)}</b></div>
+            ${live.overallDiscountAmount > 0 ? `<div class="qp-trow"><span>Overall Discount (${safeNum(q.overallDiscount, 0, 100)}%)</span><b>− ${money(live.overallDiscountAmount)}</b></div>` : ''}
+            <div class="qp-trow"><span>${same ? 'CGST + SGST' : 'IGST'}</span><b>${money(lc.tax)}</b></div>
+            ${lc.extra > 0 ? `<div class="qp-trow"><span>Additional Charges</span><b>${money(lc.extra)}</b></div>` : ''}
+            ${lc.round !== 0 ? `<div class="qp-trow"><span>Round-off</span><b>${lc.round > 0 ? '+' : '−'} ${money(Math.abs(lc.round))}</b></div>` : ''}
+            <div class="qp-trow grand"><span>Grand Total</span><b>${money(live.total)}</b></div>
+          </div>
+        </div>
+
+        <div class="qp-words"><b>Amount in words:</b> ${esc(amountInWords(live.total))}</div>
+
+        <div class="qp-extra-info">
+          ${q.paymentTerms ? `<p><b>Payment Terms:</b> ${esc(q.paymentTerms)}</p>` : ''}
+          ${q.note ? `<p><b>Note:</b> ${esc(q.note)}</p>` : ''}
+          ${q.terms ? `<p><b>Terms &amp; Conditions:</b>\n${esc(q.terms)}</p>` : ''}
+          ${customEntries.map(([k, v]) => `<p><b>${esc(cParams.find((p) => p.key === k)?.label || k)}:</b> ${esc(v)}</p>`).join('')}
+        </div>
+
+        ${
+          bank || holder || account || ifsc
+            ? `<div class="qp-bank">
+                <h4>Bank Payment Details</h4>
+                <div class="qp-bank-grid">
+                  <div><span>Bank Name:</span> <b>${esc(bank || '—')}</b></div>
+                  <div><span>Account Holder:</span> <b>${esc(holder || '—')}</b></div>
+                  <div><span>Account No:</span> <b class="tnum">${esc(account || '—')}</b></div>
+                  <div><span>IFSC / Branch:</span> <b class="tnum">${esc(ifsc || '—')}</b></div>
+                </div>
+              </div>`
+            : ''
+        }
+      </div>
+      <div class="qp-footer">
+        <span>For enquiries: ${[c.phone, c.email].filter(Boolean).map(esc).join(' · ') || esc(c.name)}</span>
+        <span>Thank you for your business</span>
+      </div>
+    </div>`;
+
+    const docHtml = isGgDoc
+      ? ggDocHtml
+      : isAllianceDoc
       ? `<div class="quote-paper al-doc" id="printQuote" data-quote-theme="alliance">
           <div class="al-banner">
             <img class="al-banner-logo" src="/alliance-logo.png" alt="${esc(c.name)}">
@@ -3675,24 +4051,33 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     sync();
   }
 
-  function productModal(p, onSaved, initialName = '') {
+  function productModal(p, onSaved, initialName = '', presetType = undefined) {
+    const isGg = company === 'green-gallery';
+    const effectiveType = isGg ? (presetType || p?.itemType || 'plant') : 'plant';
+    const isGgPlant = isGg && effectiveType !== 'other';
     let imgData = p?.image || '';
     const hasImg = company === 'alliance';
     const imgHtml = hasImg
       ? `<div class="field span-2"><label>Product thumbnail</label><div class="param-img-row"><img class="param-thumb ${safeImgSrc(imgData) ? '' : 'hide'}" data-imgprev src="${esc(safeImgSrc(imgData))}" alt=""><label class="btn btn-sm" for="prImgFile">${ic('image', 'ic-sm')}Upload image</label><input id="prImgFile" data-imgfile type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hide"><button type="button" class="btn btn-sm btn-danger ${imgData ? '' : 'hide'}" data-imgclear>Remove</button></div></div>`
       : '';
+    const metaFieldsHtml = isGg
+      ? isGgPlant
+        ? `<div class="field"><label>Height</label><input id="prHeight" value="${esc(p?.height || '')}" placeholder="e.g. 3 ft"></div>
+           <div class="field"><label>Bag Size</label><input id="prBagSize" value="${esc(p?.bagSize || '')}" placeholder="e.g. Nursery Bag"></div>`
+        : ''
+      : `<div class="field span-2"><label>Size &amp; Weight</label><input id="prSizeWeight" value="${esc(p?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx."></div>`;
 
     const mObj = modal({
-      title: p ? 'Edit Item' : onSaved ? 'Create Catalogue Item' : 'Add Product / Parameter',
+      title: p ? 'Edit Item' : onSaved ? (isGg ? (effectiveType === 'other' ? 'Create Other Item' : 'Create Plant') : 'Create Catalogue Item') : 'Add Product / Parameter',
       cls: 'mini',
       body: `<div class="form-grid">
-        <div class="field span-2"><label>Item / Parameter name <span class="req">*</span></label><input id="prName" value="${esc(p?.name || initialName)}" placeholder="e.g. Cuplock Vertical (3.0 mtr)"></div>
-        <div class="field span-2"><label>Size &amp; Weight</label><input id="prSizeWeight" value="${esc(p?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx."></div>
+        <div class="field span-2"><label>Item / Parameter name <span class="req">*</span></label><input id="prName" value="${esc(p?.name || initialName)}" placeholder="${isGgPlant ? 'e.g. Calathea' : effectiveType === 'other' ? 'e.g. Garden Soil / Labour' : 'e.g. Cuplock Vertical (3.0 mtr)'}"></div>
+        ${metaFieldsHtml}
         <div class="field span-2"><label>Description / Specification</label><textarea id="prDesc" rows="2" placeholder="Material, finish, grade or scope">${esc(p?.description || '')}</textarea></div>
         ${imgHtml}
-        <div class="field"><label>Unit</label><input id="prUnit" value="${esc(p?.unit || 'Nos')}" placeholder="Nos / Sq.ft / Set"></div>
+        <div class="field"><label>Unit</label><input id="prUnit" value="${esc(p?.unit || (effectiveType === 'other' ? 'Project' : 'Nos'))}" placeholder="Nos / Sq.ft / Set"></div>
         <div class="field"><label>Default rate (₹)</label><input id="prRate" type="number" min="0" step="0.01" value="${p?.rate ?? 0}"></div>
-        <div class="field"><label>GST %</label><input id="prGst" type="number" min="0" max="100" step="0.1" value="${p?.gst ?? 18}"></div>
+        <div class="field"><label>GST %</label><input id="prGst" type="number" min="0" max="100" step="0.1" value="${p?.gst ?? (isGgPlant ? 0 : 18)}"></div>
         <div class="field"><label>Item code</label><input id="prCode" value="${esc(p?.code || '')}" placeholder="Optional SKU"></div>
         <div class="field span-2"><label>HSN / SAC code</label><input id="prHsn" value="${esc(p?.hsn || '')}" placeholder="Optional tax classification code"></div>
       </div>`,
@@ -3714,13 +4099,16 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           const x = {
             id: p?.id || uid(),
             company,
+            itemType: effectiveType,
             name,
+            height: $('#prHeight', m)?.value.trim() || '',
+            bagSize: $('#prBagSize', m)?.value.trim() || '',
             code: $('#prCode', m).value.trim(),
             hsn: $('#prHsn', m).value.trim(),
             unit: $('#prUnit', m).value.trim() || 'Nos',
             rate: safeNum($('#prRate', m).value),
             gst: safeNum($('#prGst', m).value, 0, 100),
-            sizeWeight: $('#prSizeWeight', m).value.trim(),
+            sizeWeight: $('#prSizeWeight', m)?.value.trim() || '',
             description: $('#prDesc', m).value.trim(),
             image: hasImg ? imgData : ''
           };
@@ -3745,8 +4133,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     };
   }
 
-  function openCreateParameterModal(onSaved, initialName = '') {
-    productModal(null, onSaved, initialName);
+  function openCreateParameterModal(onSaved, initialName = '', presetType = undefined) {
+    productModal(null, onSaved, initialName, presetType);
   }
 
   /* =========================================================================
@@ -3886,12 +4274,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const sa = $('#showAllProds');
     if (sa) {
       sa.onclick = () => {
-        $('#productsContainer').innerHTML = productsContentHtml(getFilteredProducts(), true);
+        const curKind = company === 'green-gallery' && page === 'others' ? 'other' : 'plant';
+        $('#productsContainer').innerHTML = productsContentHtml(getFilteredProducts(curKind), true, curKind);
         bindProductRows();
       };
     }
     const eap = $('#emptyAddProduct');
-    if (eap) eap.onclick = () => productModal();
+    if (eap) eap.onclick = () => productModal(null, undefined, '', company === 'green-gallery' && page === 'others' ? 'other' : undefined);
   }
 
   function bindPage() {
@@ -3905,7 +4294,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     on('emptyNewQuote', () => quoteModal());
     on('viewAll', () => navigateTo('quotes', 'left'));
     on('addClient', () => clientModal());
-    on('addProduct', () => productModal());
+    on('addProduct', () => productModal(null, undefined, '', company === 'green-gallery' && page === 'others' ? 'other' : undefined));
     on('importItemsCsv', importItemsCsvModal);
     on('openDesigner', () => navigateTo('designer', 'left'));
     on('jumpSettings', () => navigateTo('settings', 'left'));
