@@ -1,10 +1,13 @@
-const CACHE = 'quotedesk-shell-v22';
+const CACHE = 'quotedesk-shell-v25';
 const SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/app.js',
   '/manifest.json',
+  '/catalogue-seed.json',
+  '/alliance-logo.png',
+  '/green-gallery-logo.png',
   '/icon.svg',
   '/icon-192.png',
   '/icon-512.png',

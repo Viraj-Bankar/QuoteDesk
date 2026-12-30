@@ -107,6 +107,7 @@
       }
     }
     enforceCompanyScope();
+    loadSeedCatalogue();
   }
 
   function isCompanyAllowed(co) {
@@ -361,15 +362,16 @@
           name: 'Alliance',
           prefix: 'ALL',
           state: 'Maharashtra',
-          gstin: '',
-          address: '',
+          gstin: '27CHJPP4491G1ZW',
+          address: 'Talawade, Pune, Maharashtra',
           phone: '',
           email: '',
-          bank: '',
-          holder: '',
-          account: '',
-          ifsc: '',
-          terms: 'Prices are valid for 15 days. Taxes as applicable.',
+          bank: 'Indian Overseas Bank',
+          holder: 'Alliance',
+          account: '210633000000043',
+          ifsc: 'IOBA0002106',
+          terms: 'Prices: Ex-Talawade, Pune. GST 18% extra as applicable.\nLoading Charges: Extra per ton as applicable.\nTransport Charges: Extra on buyer account.\nDelivery: As per discussion.\nPayment: Immediate.\nPainting Finish: Oxford Blue.',
+          note: 'All types of Maintenance and repairing Service is Available for Mini Crane, Tower Hoist, WeighBacher Machine, Concrete Mixer, Concrete Needle, Concrete Vibrator, Bending Machine, Cutting Machine, Etc.',
           validity: 15,
           params: defaultParams()
         },
@@ -378,14 +380,15 @@
           prefix: 'GG',
           state: 'Maharashtra',
           gstin: '',
-          address: '',
-          phone: '',
-          email: '',
+          address: 'Pune, Maharashtra',
+          phone: '+91 78230 80251',
+          email: 'greengallery.landscapers@gmail.com',
           bank: '',
-          holder: '',
+          holder: 'Green Gallery',
           account: '',
           ifsc: '',
-          terms: 'Prices are valid for 15 days. Taxes as applicable.',
+          terms: 'Prices are valid for 15 days. Taxes as applicable.\nDelivery & site execution schedule as per discussion.',
+          note: '',
           validity: 15,
           params: defaultParams()
         }
@@ -396,6 +399,34 @@
       quotes: [],
       counter: {}
     };
+  }
+
+  let catalogueSeedPromise = null;
+  async function loadSeedCatalogue() {
+    try {
+      if (!catalogueSeedPromise) {
+        catalogueSeedPromise = fetch('/catalogue-seed.json', { cache: 'default' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+      }
+      const data = await catalogueSeedPromise;
+      if (!data || typeof data !== 'object') return;
+      const existingIds = new Set(db.products.map((p) => p.id));
+      let added = false;
+      for (const co of COMPANIES) {
+        if (!isCompanyAllowed(co)) continue;
+        const list = Array.isArray(data[co]) ? data[co] : [];
+        for (const item of list) {
+          if (!item?.id || existingIds.has(item.id)) continue;
+          existingIds.add(item.id);
+          db.products.push({ ...item, company: co, image: co === 'alliance' ? item.image || '' : '' });
+          added = true;
+        }
+      }
+      if (added) refreshShellDataOnly();
+    } catch {
+      // Ignore seed fetch failure when offline without cache
+    }
   }
 
   function load() {
@@ -1923,7 +1954,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
     return `<div class="desktop-table-wrap table-wrap">
       <table class="data-table">
-        <thead><tr><th>Item</th><th>Code / HSN</th><th>Unit</th><th class="num">Default Rate</th><th class="num">GST</th><th></th></tr></thead>
+        <thead><tr><th>Product</th><th>Size &amp; Weight</th><th>Code / HSN</th><th>Unit</th><th class="num">Default Rate</th><th class="num">GST</th><th></th></tr></thead>
         <tbody>
           ${slice
             .map((p) => {
@@ -1938,6 +1969,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
                     </div>
                   </div>
                 </td>
+                <td>${p.sizeWeight ? `<span class="cell-sub" style="white-space:normal">${esc(p.sizeWeight)}</span>` : '<span style="color:var(--subtle)">—</span>'}</td>
                 <td>${p.code || p.hsn ? `<div class="actions" style="gap:4px">${p.code ? `<span class="chip tnum">${esc(p.code)}</span>` : ''}${p.hsn ? `<span class="chip brand tnum">HSN ${esc(p.hsn)}</span>` : ''}</div>` : '<span style="color:var(--subtle)">—</span>'}</td>
                 <td>${esc(p.unit || 'Nos')}</td>
                 <td class="num"><strong>${money(p.rate)}</strong></td>
@@ -1962,6 +1994,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
                 ${safeSrc ? `<img class="param-thumb-sm" src="${esc(safeSrc)}" alt="">` : ''}
                 <div style="min-width:0">
                   <div class="m-card-title">${esc(p.name)}</div>
+                  ${p.sizeWeight ? `<div class="m-card-sub" style="font-weight:600">${esc(p.sizeWeight)}</div>` : ''}
                   ${p.description ? `<div class="m-card-sub">${esc(p.description)}</div>` : ''}
                 </div>
               </div>
@@ -2219,6 +2252,10 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           <div class="field"><label>Default validity (days)</label><input id="coValidity" type="number" min="1" max="365" value="${Number(c.validity) || 15}"></div>
         </div>
         <div class="field" style="margin-top:14px">
+          <label>Default quotation note</label>
+          <textarea id="coNote" rows="2" placeholder="Optional default note shown on new quotations">${esc(c.note || '')}</textarea>
+        </div>
+        <div class="field" style="margin-top:14px">
           <label>Default terms and conditions</label>
           <textarea id="coTerms" rows="4">${esc(c.terms || '')}</textarea>
         </div>
@@ -2376,8 +2413,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             </div>
             <div class="field">
               <label>Description / Specification</label>
-              <input type="text" data-item="description" data-i="${i}" value="${esc(descLabel)}" placeholder="Optional scope, size or spec">
+              <input type="text" data-item="description" data-i="${i}" value="${esc(descLabel)}" placeholder="Material, grade, finish or scope">
             </div>
+          </div>
+          <div class="field" style="margin-top:8px">
+            <label>Size &amp; Weight</label>
+            <input type="text" data-item="sizeWeight" data-i="${i}" value="${esc(x.sizeWeight || linked?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx.">
           </div>
           ${imgRow}
           <div class="line-nums">
@@ -2414,7 +2455,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           subject: '',
           due: defaultDue(),
           paymentTerms: '',
-          items: [{ productId: '', name: '', description: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: 18 }],
+          items: [{ productId: '', name: '', description: '', sizeWeight: '', image: '', qty: 1, unit: 'Nos', rate: 0, discount: 0, gst: 18 }],
           extra: 0,
           roundoff: 0,
           overallDiscount: 0,
@@ -2423,7 +2464,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           account: defBank.account || '',
           ifsc: defBank.ifsc || '',
           terms: co.terms || '',
-          note: '',
+          note: co.note || '',
           custom: {}
         };
     if (!Array.isArray(current.items)) current.items = [];
@@ -2725,6 +2766,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         productId: prod.id,
         name: prod.name,
         description: prod.description || '',
+        sizeWeight: prod.sizeWeight || '',
         image: company === 'alliance' ? prod.image || '' : '',
         unit: prod.unit || 'Nos',
         rate: prod.rate,
@@ -2795,7 +2837,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         el.oninput = () => {
           const i = +el.dataset.i;
           const k = el.dataset.item;
-          if (k === 'unit' || k === 'description') items[i][k] = el.value;
+          if (k === 'unit' || k === 'description' || k === 'sizeWeight') items[i][k] = el.value;
           else items[i][k] = el.value === '' ? 0 : Number(el.value);
           updateTotals();
         };
@@ -3114,11 +3156,128 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const cParams = Array.isArray(c.params) ? c.params : companyParams();
     const customEntries = Object.entries(q.custom || {}).filter(([, v]) => String(v || '').trim());
 
-    const docHtml = `<div class="quote-paper" id="printQuote" data-quote-theme="${esc(q.company || company)}">
+    const isAllianceDoc = (q.company || company) === 'alliance';
+    const siteVal = q.custom?.delivery || q.clientState || q.clientAddress || '—';
+    const fmtSlashDate = (d) => {
+      const dt = new Date(d);
+      if (Number.isNaN(dt.getTime())) return '—';
+      return dt.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    };
+
+    const docHtml = isAllianceDoc
+      ? `<div class="quote-paper al-doc" id="printQuote" data-quote-theme="alliance">
+          <div class="al-banner">
+            <img class="al-banner-logo" src="/alliance-logo.png" alt="${esc(c.name)}">
+            <div class="al-banner-sep"></div>
+            <div class="al-banner-info">
+              ${c.address ? `<div><b>Office :</b> ${esc(c.address)}${c.state ? ', ' + esc(c.state) : ''}</div>` : ''}
+              ${c.email ? `<div><b>Email :</b> ${esc(c.email)}</div>` : ''}
+              ${c.phone ? `<div><b>Contact :</b> ${esc(c.phone)}</div>` : ''}
+              ${c.gstin ? `<div><b>GSTIN :</b> ${esc(c.gstin)}</div>` : ''}
+            </div>
+          </div>
+
+          <div class="al-title">Quotation</div>
+
+          <div class="al-letter-meta">
+            <div><b>Date:</b> ${fmtSlashDate(q.created)}</div>
+            <div><b>Ref No –</b> ${esc(q.id)}</div>
+            <div style="margin-top:8px">To,</div>
+            <div><b>M/S. ${esc(recipient)}</b></div>
+            <div><b>Site:</b> ${esc(siteVal)}</div>
+            <div style="margin-top:8px">Respected Sir,</div>
+            <div>As per your requirement here with find the most competitive quote:-</div>
+            ${q.subject ? `<div style="margin-top:4px"><b>Subject:</b> ${esc(q.subject)}</div>` : ''}
+          </div>
+
+          <div class="al-spec-head">Specification &amp; Cost :</div>
+
+          <table class="al-table">
+            <thead>
+              <tr>
+                <th style="width:17%">Product</th>
+                <th style="width:31%">Description</th>
+                <th style="width:17%">Size &amp; Weight</th>
+                <th style="width:11%">Qty</th>
+                <th style="width:11%">Rate (Rs.)</th>
+                ${hasLineDisc ? '<th style="width:6%">Disc</th>' : ''}
+                <th style="width:13%">Amount (Rs.)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(live.items || [])
+                .map((x) => {
+                  const safeSrc = safeImgSrc(x.image);
+                  const lineTaxable = safeNum(x.qty) * safeNum(x.rate) * (1 - safeNum(x.discount, 0, 100) / 100);
+                  return `<tr>
+                    <td>
+                      <div class="al-prod-cell">
+                        ${safeSrc ? `<img class="al-prod-img" src="${esc(safeSrc)}" alt="">` : ''}
+                        <b>${esc(x.name || x.description || 'Item')}</b>
+                      </div>
+                    </td>
+                    <td>
+                      <div>${esc(x.description || '—')}</div>
+                      ${x.hsn ? `<div style="font-size:10.5px;color:#475569;margin-top:4px">HSN: ${esc(x.hsn)}</div>` : ''}
+                    </td>
+                    <td class="al-center"><div class="qp-size-cell">${esc(x.sizeWeight || '—')}</div></td>
+                    <td class="al-center"><b>${x.qty} ${esc(x.unit || 'Nos')}</b></td>
+                    <td class="al-center">Rs.${Number(x.rate || 0).toLocaleString('en-IN')}<br><span style="font-size:11px">Per ${esc(x.unit || 'Nos')}</span></td>
+                    ${hasLineDisc ? `<td class="al-center">${x.discount ? x.discount + '%' : '—'}</td>` : ''}
+                    <td class="al-right"><b>${money(lineTaxable)}</b></td>
+                  </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>
+
+          <div class="al-totals">
+            <div class="al-trow"><span>Total Amount :</span><span>${money(lc.taxable)}</span></div>
+            ${live.overallDiscountAmount > 0 ? `<div class="al-trow" style="font-weight:500"><span>Overall Discount (${safeNum(q.overallDiscount, 0, 100)}%) :</span><span>− ${money(live.overallDiscountAmount)}</span></div>` : ''}
+            <div class="al-trow" style="font-weight:600"><span>${same ? 'GST (CGST + SGST)' : 'IGST'} Applicable :</span><span>${money(lc.tax)}</span></div>
+            ${lc.extra > 0 ? `<div class="al-trow" style="font-weight:500"><span>Loading / Extra Charges :</span><span>${money(lc.extra)}</span></div>` : ''}
+            ${lc.round !== 0 ? `<div class="al-trow" style="font-weight:500"><span>Round-off :</span><span>${lc.round > 0 ? '+' : '−'} ${money(Math.abs(lc.round))}</span></div>` : ''}
+            <div class="al-trow" style="border-top:1.5px solid #111827;padding-top:6px;margin-top:4px;font-size:15px"><span>Total Amount :</span><span>${money(live.total)}</span></div>
+          </div>
+
+          <div style="font-size:12px;margin-bottom:10px"><b>Amount in words:</b> ${esc(amountInWords(live.total))}</div>
+
+          ${q.note ? `<div class="al-note-hl"><b>Note -</b> ${esc(q.note)}</div>` : ''}
+
+          <div style="font-size:13.5px;font-weight:700;text-decoration:underline;margin-top:12px">Terms &amp; Conditions:</div>
+          <div class="al-terms">
+            ${q.terms ? `${esc(q.terms)}\n` : ''}${c.gstin ? `<b>GST NO:</b> ${esc(c.gstin)}\n` : ''}${q.paymentTerms ? `<b>Payment:</b> ${esc(q.paymentTerms)}\n` : ''}${customEntries.map(([k, v]) => `<b>${esc(cParams.find((p) => p.key === k)?.label || k)}:</b> ${esc(v)}`).join('\n')}
+          </div>
+
+          <div class="al-closing">
+            We hope you will find our offer most competitive &amp; we now look forward to hear from you soon in this matter. In case you require any further details / clarification please feel free to discuss.<br>
+            Thanking you and assuring you of our prompt attention and best services always.
+          </div>
+
+          ${
+            bank || holder || account || ifsc
+              ? `<div class="al-bank">
+                  <div class="al-bank-row"><span>BANK</span><span>: ${esc(bank || '—')}</span></div>
+                  <div class="al-bank-row"><span>A/C NAME</span><span>: ${esc(holder || c.name)}</span></div>
+                  <div class="al-bank-row"><span>A/C NO</span><span>: ${esc(account || '—')}</span></div>
+                  <div class="al-bank-row"><span>IFSC</span><span>: ${esc(ifsc || '—')}</span></div>
+                </div>`
+              : ''
+          }
+
+          <div class="al-sign">
+            <div>With Warm Regards</div>
+            <div style="font-weight:400">For</div>
+            <div style="font-size:15px">${esc(c.name.toUpperCase())}</div>
+            <div style="margin-top:18px">Proprietor / Authorized Signatory</div>
+          </div>
+        </div>`
+      : `<div class="quote-paper" id="printQuote" data-quote-theme="${esc(q.company || company)}">
       <div class="qp-accent-bar"></div>
       <div class="qp-inner">
         <div class="qp-header">
           <div>
+            ${(q.company || company) === 'green-gallery' ? '<img class="qp-logo" src="/green-gallery-logo.png" alt="Green Gallery">' : ''}
             <h2 class="qp-company-name">${esc(c.name)}</h2>
             <div class="qp-company-meta">
               ${c.address ? `${esc(c.address)}<br>` : ''}
@@ -3164,29 +3323,33 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         <table class="qp-table">
           <thead>
             <tr>
-              <th style="width:42%">Item & Description</th>
+              <th style="width:20%">Product</th>
+              <th style="width:28%">Description</th>
+              <th style="width:16%">Size &amp; Weight</th>
               <th class="num">Qty</th>
-              <th class="num">Rate</th>
+              <th class="num">Rate (₹)</th>
               ${hasLineDisc ? '<th class="num">Disc</th>' : ''}
               <th class="num">GST</th>
-              <th class="num">Amount</th>
+              <th class="num">Amount (₹)</th>
             </tr>
           </thead>
           <tbody>
             ${(live.items || [])
               .map((x) => {
-                const safeSrc = safeImgSrc(x.image);
+                const isAllianceDoc = (q.company || company) === 'alliance';
+                const safeSrc = isAllianceDoc ? safeImgSrc(x.image) : '';
                 return `<tr>
                   <td>
-                    <div class="qp-item-cell">
+                    <div class="qp-item-cell" style="flex-direction:column;align-items:flex-start;gap:6px">
                       ${safeSrc ? `<img class="qp-item-img" src="${esc(safeSrc)}" alt="">` : ''}
-                      <div>
-                        <b>${esc(x.name || x.description || 'Item')}</b>
-                        ${x.hsn ? `<span style="font-size:9.5px;color:#64748b;margin-left:6px">HSN: ${esc(x.hsn)}</span>` : ''}
-                        ${x.name && x.description ? `<div class="qp-item-desc">${esc(x.description)}</div>` : ''}
-                      </div>
+                      <div><b>${esc(x.name || x.description || 'Item')}</b></div>
                     </div>
                   </td>
+                  <td>
+                    <div>${esc(x.description || '—')}</div>
+                    ${x.hsn ? `<div style="font-size:9.5px;color:#64748b;margin-top:2px">HSN: ${esc(x.hsn)}</div>` : ''}
+                  </td>
+                  <td><div class="qp-size-cell">${esc(x.sizeWeight || '—')}</div></td>
                   <td class="num">${x.qty} ${esc(x.unit || '')}</td>
                   <td class="num">${money(x.rate)}</td>
                   ${hasLineDisc ? `<td class="num">${x.discount ? x.discount + '%' : '—'}</td>` : ''}
@@ -3256,14 +3419,101 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           <button type="button" class="btn" id="sendWA">${ic('message', 'ic-sm')}<span>WhatsApp</span></button>
         </div>
         <div class="actions">
+          <div class="qp-zoom-bar" role="group" aria-label="Zoom quotation preview">
+            <button type="button" class="btn btn-sm" id="zoomOut" aria-label="Zoom out">−</button>
+            <button type="button" class="btn btn-sm" id="zoomFit">Fit</button>
+            <span class="qp-zoom-pct tnum" id="zoomPct">100%</span>
+            <button type="button" class="btn btn-sm" id="zoomIn" aria-label="Zoom in">+</button>
+          </div>
           <button type="button" class="btn" id="editQuote">${ic('edit', 'ic-sm')}<span>Edit</span></button>
           <button type="button" class="btn" id="duplicateQuote">${ic('copy', 'ic-sm')}<span>Duplicate</span></button>
           <button type="button" class="btn btn-icon btn-danger" id="delQuotePrev" title="Delete quotation" aria-label="Delete quotation">${ic('trash', 'ic-sm')}</button>
         </div>
-      </div>${docHtml}`
+      </div>
+      <div class="qp-viewport" id="qpViewport">
+        <div class="qp-zoom-stage" id="qpZoomStage">${docHtml}</div>
+      </div>`
     });
 
     const m = mObj.el;
+    const viewport = $('#qpViewport', m);
+    const stage = $('#qpZoomStage', m);
+    const paper = $('#printQuote', m);
+    const zoomPctEl = $('#zoomPct', m);
+
+    const calcFitScale = () => {
+      if (!viewport) return 1;
+      const avail = Math.max(240, viewport.clientWidth - 16);
+      return Math.min(1, avail / 794);
+    };
+
+    let currentScale = 1;
+    const applyZoom = (scale) => {
+      if (!paper || !stage) return;
+      currentScale = Math.max(0.3, Math.min(2.2, scale));
+      paper.style.transform = `scale(${currentScale})`;
+      paper.style.transformOrigin = 'top left';
+      const w = Math.ceil(794 * currentScale);
+      const h = Math.ceil(paper.offsetHeight * currentScale);
+      stage.style.width = `${w}px`;
+      stage.style.height = `${h}px`;
+      if (zoomPctEl) zoomPctEl.textContent = `${Math.round(currentScale * 100)}%`;
+    };
+
+    const fitToScreen = () => applyZoom(calcFitScale());
+    requestAnimationFrame(() => {
+      fitToScreen();
+      setTimeout(fitToScreen, 120);
+    });
+
+    const onResizePreview = () => {
+      if (!document.body.contains(viewport)) {
+        window.removeEventListener('resize', onResizePreview);
+        return;
+      }
+      if (currentScale <= calcFitScale() + 0.03) fitToScreen();
+    };
+    window.addEventListener('resize', onResizePreview);
+
+    $('#zoomFit', m).onclick = fitToScreen;
+    $('#zoomIn', m).onclick = () => applyZoom(currentScale + 0.2);
+    $('#zoomOut', m).onclick = () => applyZoom(currentScale - 0.2);
+    if (viewport) {
+      viewport.ondblclick = () => {
+        const fit = calcFitScale();
+        applyZoom(Math.abs(currentScale - fit) < 0.05 ? 1 : fit);
+      };
+      // Smooth 2-finger pinch-to-zoom on mobile touch screens
+      let pinchStartDist = 0;
+      let pinchStartScale = 1;
+      viewport.addEventListener(
+        'touchstart',
+        (e) => {
+          if (e.touches.length === 2) {
+            pinchStartDist = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY
+            );
+            pinchStartScale = currentScale;
+          }
+        },
+        { passive: true }
+      );
+      viewport.addEventListener(
+        'touchmove',
+        (e) => {
+          if (e.touches.length === 2 && pinchStartDist > 10) {
+            const dist = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY
+            );
+            applyZoom(pinchStartScale * (dist / pinchStartDist));
+          }
+        },
+        { passive: true }
+      );
+    }
+
     $('#printNow', m).onclick = () => window.print();
     $('#sendEmail', m).onclick = () => emailQuote(q);
     $('#sendWA', m).onclick = () => whatsappQuote(q);
@@ -3436,8 +3686,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       title: p ? 'Edit Item' : onSaved ? 'Create Catalogue Item' : 'Add Product / Parameter',
       cls: 'mini',
       body: `<div class="form-grid">
-        <div class="field span-2"><label>Item / Parameter name <span class="req">*</span></label><input id="prName" value="${esc(p?.name || initialName)}" placeholder="e.g. LED Panel 40W"></div>
-        <div class="field span-2"><label>Description / Specification</label><textarea id="prDesc" rows="2" placeholder="Material, finish, size or scope">${esc(p?.description || '')}</textarea></div>
+        <div class="field span-2"><label>Item / Parameter name <span class="req">*</span></label><input id="prName" value="${esc(p?.name || initialName)}" placeholder="e.g. Cuplock Vertical (3.0 mtr)"></div>
+        <div class="field span-2"><label>Size &amp; Weight</label><input id="prSizeWeight" value="${esc(p?.sizeWeight || '')}" placeholder="e.g. Size: 3.0 mtr | Weight: 13.5 Kg Approx."></div>
+        <div class="field span-2"><label>Description / Specification</label><textarea id="prDesc" rows="2" placeholder="Material, finish, grade or scope">${esc(p?.description || '')}</textarea></div>
         ${imgHtml}
         <div class="field"><label>Unit</label><input id="prUnit" value="${esc(p?.unit || 'Nos')}" placeholder="Nos / Sq.ft / Set"></div>
         <div class="field"><label>Default rate (₹)</label><input id="prRate" type="number" min="0" step="0.01" value="${p?.rate ?? 0}"></div>
@@ -3469,8 +3720,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             unit: $('#prUnit', m).value.trim() || 'Nos',
             rate: safeNum($('#prRate', m).value),
             gst: safeNum($('#prGst', m).value, 0, 100),
+            sizeWeight: $('#prSizeWeight', m).value.trim(),
             description: $('#prDesc', m).value.trim(),
-            image: hasImg ? imgData : p?.image || ''
+            image: hasImg ? imgData : ''
           };
           if (p) Object.assign(p, x);
           else db.products.push(x);
@@ -3845,6 +4097,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
               phone: $('#coPhone').value.trim(),
               email: $('#coEmail').value.trim(),
               validity: Math.max(1, Math.min(365, Number($('#coValidity').value) || 15)),
+              note: $('#coNote').value,
               terms: $('#coTerms').value
             });
             syncLegacyBankFields(c);
@@ -5200,5 +5453,6 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   }
 
   render();
+  loadSeedCatalogue();
   probeCloudAuth();
 })();

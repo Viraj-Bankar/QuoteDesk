@@ -1461,11 +1461,42 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
    A4 Quotation Preview — PURE WHITE + True Metallic Gold/Green OR Silver/Royal Blue
    (ZERO yellow/cream tinted boxes anywhere!)
    ========================================================================= */
-.preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.qp-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px 4px;
+}
+.qp-zoom-pct {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  min-width: 40px;
+  text-align: center;
+}
+.qp-viewport {
+  width: 100%;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px;
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.qp-zoom-stage {
+  margin: 0 auto;
+  position: relative;
+}
 
 .quote-paper {
-  max-width: 794px;
-  margin: 0 auto;
+  width: 794px;
+  min-width: 794px;
+  margin: 0;
   background: #ffffff;
   color: #0f172a;
   border: 1px solid var(--doc-border);
@@ -1876,6 +1907,155 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
    Print Stylesheet (Pure White A4 + Crisp Metallic Color Preservation)
    ========================================================================= */
 @page { size: A4; margin: 10mm; }
+.qp-logo {
+  height: 52px;
+  width: auto;
+  object-fit: contain;
+  margin-bottom: 6px;
+  display: block;
+}
+.qp-size-cell {
+  font-size: 11px;
+  color: #334155;
+  white-space: pre-line;
+}
+
+/* Alliance Reference Quotation Format (matching 47 -Aaryan Devcon PDF) */
+.quote-paper.al-doc {
+  font-family: Georgia, 'Times New Roman', serif;
+  color: #111827;
+  padding: 26px 32px;
+  background: #ffffff;
+}
+.al-banner {
+  background: #e2e4e8;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 22px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 16px 100%, 0 calc(100% - 16px));
+  margin-bottom: 18px;
+}
+.al-banner-logo {
+  height: 58px;
+  width: auto;
+  flex-shrink: 0;
+}
+.al-banner-sep {
+  width: 1px;
+  height: 48px;
+  background: #9ca3af;
+  flex-shrink: 0;
+}
+.al-banner-info {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #111827;
+}
+.al-title {
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+  text-decoration: underline;
+  margin: 6px 0 14px;
+}
+.al-letter-meta {
+  font-size: 13.5px;
+  line-height: 1.65;
+  margin-bottom: 14px;
+}
+.al-spec-head {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 12px 0 8px 14px;
+}
+.al-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  margin-bottom: 18px;
+}
+.al-table th,
+.al-table td {
+  border: 1.2px solid #111827;
+  padding: 9px 8px;
+  vertical-align: middle;
+}
+.al-table th {
+  text-align: center;
+  font-weight: 700;
+  background: #ffffff;
+  color: #111827;
+}
+.al-prod-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+.al-prod-img {
+  width: 82px;
+  height: 70px;
+  object-fit: contain;
+  display: block;
+}
+.al-center {
+  text-align: center;
+}
+.al-right {
+  text-align: right;
+  white-space: nowrap;
+}
+.al-totals {
+  margin-left: auto;
+  width: 340px;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 16px;
+}
+.al-trow {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+.al-note-hl {
+  background: #fef08a;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin: 12px 0;
+  display: inline-block;
+}
+.al-terms {
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-line;
+  margin: 10px 0 18px;
+}
+.al-closing {
+  font-size: 12.5px;
+  line-height: 1.6;
+  margin: 16px 0;
+}
+.al-bank {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.8;
+  margin: 14px 0;
+}
+.al-bank-row {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+}
+.al-sign {
+  text-align: right;
+  margin-top: 24px;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.8;
+}
 @media print {
   body { background: #fff !important; color: #0f172a !important; }
   body:has(.modal-backdrop #printQuote) #app,
@@ -1884,11 +2064,15 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
   .modal { width: 100% !important; max-width: none !important; max-height: none !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; background: #fff !important; margin: 0 !important; overflow: visible !important; }
   .modal-head, .modal-foot { display: none !important; }
   .modal-body { padding: 0 !important; overflow: visible !important; }
-  .quote-paper { max-width: none !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
-  .qp-accent-bar, .qp-metallic-line, .qp-table th, .qp-trow.grand, .qp-bank, .qp-party-box, .qp-footer, .qp-tax-note, .qp-subject {
+  .qp-viewport { padding: 0 !important; border: 0 !important; background: transparent !important; overflow: visible !important; }
+  .qp-zoom-stage { width: auto !important; height: auto !important; }
+  .quote-paper { width: auto !important; min-width: 0 !important; max-width: none !important; transform: none !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+  .qp-accent-bar, .qp-metallic-line, .qp-table th, .qp-trow.grand, .qp-bank, .qp-party-box, .qp-footer, .qp-tax-note, .qp-subject, .al-banner, .al-note-hl {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+  .al-banner { background: #e2e4e8 !important; }
+  .al-note-hl { background: #fef08a !important; }
   .qp-inner { padding: 14px 4px 12px !important; }
   .qp-footer { padding: 10px 8px !important; }
 }

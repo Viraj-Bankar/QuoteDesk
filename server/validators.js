@@ -224,6 +224,7 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     const cleanItem = {
       name: cleanString(it.name, 300),
       description: cleanString(it.description, 2000, true),
+      sizeWeight: cleanString(it.sizeWeight, 300),
       hsn: cleanString(it.hsn, 40),
       code: cleanString(it.code, 64),
       unit: cleanString(it.unit || 'Nos', 32) || 'Nos',
@@ -369,6 +370,7 @@ function sanitizeProduct(raw, company, id) {
     unit: cleanString(src.unit || 'Nos', 32) || 'Nos',
     rate: clampNum(src.rate, 0, 1e10, 0),
     gst: clampNum(src.gst, 0, 100, 0),
+    sizeWeight: cleanString(src.sizeWeight, 300),
     description: cleanString(src.description, 2000, true)
   };
   const img = sanitizeImageUri(src.image);
@@ -429,7 +431,8 @@ function sanitizeSettings(raw, company, id) {
     address: cleanString(src.address, 600, true),
     validity: Math.round(clampNum(src.validity, 1, 365, 15)),
     paymentTerms: cleanString(src.paymentTerms, 300),
-    notes: cleanString(src.notes, 4000, true),
+    note: cleanString(src.note ?? src.notes, 4000, true),
+    notes: cleanString(src.notes ?? src.note, 4000, true),
     terms: cleanString(src.terms, 6000, true),
     bank: cleanString(src.bank, 160),
     holder: cleanString(src.holder, 160),
