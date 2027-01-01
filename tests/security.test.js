@@ -1,5 +1,12 @@
 'use strict';
 
+// Ensure a developer's .env or hosting shell cannot redirect tests to a live database.
+// loadDotEnv preserves variables even when they were explicitly set to an empty string.
+for (const key of ['MOBILE_AUTH_MODE','SUPABASE_PUBLISHABLE_KEY','SUPABASE_SECRET_KEY','SUPABASE_DB_URL','DATABASE_URL','ADMIN_EMAIL','ADMIN_PASSWORD','RESET_OWNER_PASSWORD']) {
+  process.env[key] = '';
+}
+
+process.env.QUOTEDESK_LOCAL_EMAIL = 'true';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

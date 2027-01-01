@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { loadConfig, ALL_COMPANIES } = require('./config');
 const { initDatabase } = require('./db');
+const { ensureCatalogueSeeded } = require('./catalogue-seed');
 const {
   hashPassword,
   requestIdMiddleware,
@@ -114,9 +115,34 @@ function createApp({ config, dbLayer }) {
     }
   });
 
+  if (config.mobile) {
+    // The access cookie is deliberately scoped to /api.
+    app.get('/api/ui/app.js', guards.requireAuth, (_req,res) => res.sendFile(path.join(config.publicDir, 'app.js')));
+  }
   app.use('/api/auth', createAuthRouter({ config, dbLayer, guards }));
+  if (config.hosted) {
+    // Bulk replacement is not part of this initial hosted rollout.
+    app.post('/api/:company/restore', guards.requireAuth, (_req,res) =>
+      res.status(403).json({error:'Online bulk restore is disabled. Contact the workspace owner.'}));
+  }
   app.use('/api', createWorkspaceRouter({ dbLayer, guards }));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+  if (config.mobile) {
+    // Load business defaults only after successful authentication, never from a shared cache.
+    const openAssets = new Set(['/mobile.js', '/mobile.html', '/styles.css', '/sw.js', '/manifest.json',
+      '/robots.txt', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
+      '/green-gallery-logo.png', '/alliance-logo.png']);
+    app.get(['/', '/index.html'], (_req, res) => {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.sendFile(path.join(config.publicDir, 'mobile.html'));
+    });
+    app.use((req,res,next) => {
+      if (openAssets.has(req.path)) return next();
+      res.setHeader('Cache-Control', 'private, no-store');
+      return guards.requireAuth(req,res,next);
+    });
+  }
 
   app.use(
     express.static(config.publicDir, {
@@ -125,6 +151,7 @@ function createApp({ config, dbLayer }) {
       maxAge: '1h',
       setHeaders: (res, filePath) => {
         const base = path.basename(filePath);
+        if (config.mobile) return res.setHeader('Cache-Control', 'no-store, private');
         if (base === 'sw.js' || base === 'index.html' || base === 'manifest.json') {
           res.setHeader('Cache-Control', 'no-cache');
         } else if (base === 'app.js' || base === 'styles.css') {
@@ -166,8 +193,14 @@ function createApp({ config, dbLayer }) {
 
 async function start() {
   const config = loadConfig();
+  if (config.mobile && !config.databaseUrl) throw Error('Copy the existing private QuoteDesk .env with SUPABASE_DB_URL into this folder.');
   const dbLayer = await initDatabase(config);
-  await seedInitialAdminIfConfigured(config, dbLayer);
+  if (config.mobile && !(await dbLayer.stmts.linkedOwner.get())) {
+    await dbLayer.close();
+    throw Error('Run npm.cmd run setup:mobile once to link your existing owner mobile number.');
+  }
+  await ensureCatalogueSeeded(dbLayer);
+  if (!config.mobile) await seedInitialAdminIfConfigured(config, dbLayer);
   await dbLayer.pruneMaintenance();
 
   const app = createApp({ config, dbLayer });
@@ -177,7 +210,7 @@ async function start() {
   if (typeof maintenanceTimer.unref === 'function') maintenanceTimer.unref();
 
   const server = app.listen(config.port, config.host, () => {
-    console.log(`QuoteDesk v3.0 (${dbLayer.engine}) running at http://localhost:${config.port} (${config.nodeEnv})`);
+    console.log(`QuoteDesk (${dbLayer.engine}) listening on ${config.host}:${config.port} (${config.nodeEnv})`);
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 15000;
@@ -206,7 +239,8 @@ async function start() {
 
 if (require.main === module) {
   start().catch((err) => {
-    console.error('[QuoteDesk] Fatal startup error:', err);
+    const message = process.env.QUOTEDESK_RENDER === '1' ? require('./render').startupMessage(err) : err;
+    console.error('[QuoteDesk] Fatal startup error:', message);
     process.exit(1);
   });
 }

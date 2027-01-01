@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
 const { initPostgresDatabase } = require('./db-postgres');
 
 /**
@@ -41,6 +40,7 @@ async function initDatabase(config) {
     fs.mkdirSync(dbDir, { recursive: true });
   }
 
+  const Database = require('better-sqlite3');
   const db = new Database(config.dbFile);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
@@ -74,6 +74,25 @@ async function initDatabase(config) {
     CREATE INDEX IF NOT EXISTS records_company_kind ON records(company, kind);
     CREATE INDEX IF NOT EXISTS records_company_kind_updated ON records(company, kind, updated_at);
     CREATE INDEX IF NOT EXISTS records_company_kind_active ON records(company, kind, deleted_at);
+    CREATE INDEX IF NOT EXISTS records_company_kind_updated_id ON records(company, kind, updated_at, id);
+
+    CREATE TABLE IF NOT EXISTS catalogue_seeds (
+      company TEXT NOT NULL,
+      seed_version TEXT NOT NULL,
+      total_items INTEGER NOT NULL DEFAULT 0,
+      inserted_count INTEGER NOT NULL DEFAULT 0,
+      skipped_count INTEGER NOT NULL DEFAULT 0,
+      applied_at TEXT NOT NULL,
+      PRIMARY KEY (company, seed_version)
+    );
+
+    CREATE TABLE IF NOT EXISTS catalogue_seed_items (
+      company TEXT NOT NULL,
+      seed_id TEXT NOT NULL,
+      seed_version TEXT NOT NULL,
+      applied_at TEXT NOT NULL,
+      PRIMARY KEY (company, seed_id)
+    );
 
     CREATE TABLE IF NOT EXISTS counters (
       company TEXT NOT NULL,
@@ -160,10 +179,17 @@ async function initDatabase(config) {
     db.prepare(
       'INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)'
     ).run(300, new Date().toISOString());
+    db.prepare(
+      'INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)'
+    ).run(310, new Date().toISOString());
   });
   applyMigrations();
 
   // Prepared statements (compiled once for O(1) execution overhead).
+  db.exec(`CREATE TABLE IF NOT EXISTS approved_mobiles (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    phone TEXT NOT NULL UNIQUE, approved_by TEXT NOT NULL REFERENCES users(id),
+    approved_at TEXT NOT NULL, temporary_until TEXT)`);
   const stmts = {
     // Secrets
     getSecret: db.prepare('SELECT value FROM app_secrets WHERE name = ?'),
@@ -182,13 +208,36 @@ async function initDatabase(config) {
       'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = ? AND kind = ? ORDER BY updated_at DESC'
     ),
     listRecordsSince: db.prepare(
-      'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = ? AND kind = ? AND updated_at > ? ORDER BY updated_at ASC'
+      'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = ? AND kind = ? AND updated_at > ? ORDER BY updated_at ASC, id ASC'
+    ),
+    listRecordsCursor: db.prepare(
+      `SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by
+       FROM records
+       WHERE company = ? AND kind = ?
+         AND (updated_at > ? OR (updated_at = ? AND id > ?))
+       ORDER BY updated_at ASC, id ASC
+       LIMIT ?`
+    ),
+    listActiveRecordsCursor: db.prepare(
+      `SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by
+       FROM records
+       WHERE company = ? AND kind = ? AND deleted_at IS NULL
+         AND (updated_at > ? OR (updated_at = ? AND id > ?))
+       ORDER BY updated_at ASC, id ASC
+       LIMIT ?`
     ),
     listActiveByCompany: db.prepare(
       'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = ? AND deleted_at IS NULL ORDER BY kind ASC, updated_at DESC'
     ),
+    countActiveRecords: db.prepare(
+      'SELECT COUNT(*) AS count FROM records WHERE company = ? AND kind = ? AND deleted_at IS NULL'
+    ),
     insertRecord: db.prepare(
       `INSERT INTO records (id, company, kind, data, updated_at, version, deleted_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
+    ),
+    insertRecordIgnore: db.prepare(
+      `INSERT OR IGNORE INTO records (id, company, kind, data, updated_at, version, deleted_at, updated_by)
        VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`
     ),
     updateRecord: db.prepare(
@@ -196,13 +245,37 @@ async function initDatabase(config) {
        SET data = ?, updated_at = ?, version = ?, deleted_at = NULL, updated_by = ?
        WHERE id = ? AND company = ? AND kind = ?`
     ),
+    updateRecordIfVersion: db.prepare(
+      `UPDATE records
+       SET data = ?, updated_at = ?, version = ?, deleted_at = NULL, updated_by = ?
+       WHERE id = ? AND company = ? AND kind = ? AND version = ?`
+    ),
     softDeleteRecord: db.prepare(
       `UPDATE records
        SET deleted_at = ?, updated_at = ?, version = ?, updated_by = ?
        WHERE company = ? AND kind = ? AND (id = ? OR id = ?) AND deleted_at IS NULL`
     ),
+    softDeleteRecordIfVersion: db.prepare(
+      `UPDATE records
+       SET deleted_at = ?, updated_at = ?, version = ?, updated_by = ?
+       WHERE company = ? AND kind = ? AND (id = ? OR id = ?) AND deleted_at IS NULL AND version = ?`
+    ),
     deleteAllCompanyRecords: db.prepare(
       'DELETE FROM records WHERE company = ?'
+    ),
+
+    // Catalogue seed tracking (authoritative DB-level initialization flags)
+    getCatalogueSeed: db.prepare(
+      'SELECT company, seed_version, total_items, inserted_count, skipped_count, applied_at FROM catalogue_seeds WHERE company = ? AND seed_version = ?'
+    ),
+    insertCatalogueSeed: db.prepare(
+      'INSERT OR IGNORE INTO catalogue_seeds (company, seed_version, total_items, inserted_count, skipped_count, applied_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ),
+    listCatalogueSeedItems: db.prepare(
+      'SELECT seed_id, seed_version, applied_at FROM catalogue_seed_items WHERE company = ?'
+    ),
+    insertCatalogueSeedItem: db.prepare(
+      'INSERT OR IGNORE INTO catalogue_seed_items (company, seed_id, seed_version, applied_at) VALUES (?, ?, ?, ?)'
     ),
 
     // Counters
@@ -242,6 +315,15 @@ async function initDatabase(config) {
     ),
     getUserByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
     getUserById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    mobileByPhone: db.prepare(`SELECT u.*,m.phone,m.temporary_until FROM approved_mobiles m JOIN users u ON u.id=m.user_id WHERE m.phone=?`),
+    mobileById: db.prepare(`SELECT * FROM approved_mobiles WHERE user_id=?`),
+    approvedUser: db.prepare(`SELECT u.* FROM users u JOIN approved_mobiles m ON u.id=m.user_id WHERE u.id=? AND u.active=1 AND m.temporary_until IS NULL`),
+    mobileList: db.prepare(`SELECT m.user_id,m.phone,m.temporary_until,u.name,u.role,u.companies,u.active FROM approved_mobiles m JOIN users u ON u.id=m.user_id ORDER BY u.created_at`),
+    linkedOwner: db.prepare(`SELECT 1 FROM approved_mobiles m JOIN users u ON u.id=m.user_id WHERE u.active=1 AND u.role='owner' AND m.temporary_until IS NULL LIMIT 1`),
+    linkMobile: db.prepare(`INSERT INTO approved_mobiles(user_id,phone,approved_by,approved_at,temporary_until) VALUES (?,?,?,?,?)`),
+    replaceMobile: db.prepare(`UPDATE approved_mobiles SET phone=?,approved_at=? WHERE user_id=?`),
+    setTemporary: db.prepare(`UPDATE approved_mobiles SET temporary_until=? WHERE user_id=?`),
+    replacePassword: db.prepare(`UPDATE users SET password_hash=?,token_version=token_version+1,updated_at=? WHERE id=? AND token_version=? AND active=1`),
     listUsers: db.prepare(
       'SELECT id, email, name, role, companies, active, token_version AS tokenVersion, created_at AS createdAt, updated_at AS updatedAt, last_login_at AS lastLoginAt FROM users ORDER BY created_at ASC'
     ),

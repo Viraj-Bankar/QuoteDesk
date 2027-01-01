@@ -1,11 +1,9 @@
-const CACHE = 'quotedesk-shell-v26';
+const CACHE = 'quotedesk-shell-v30';
 const SHELL = [
   '/',
   '/index.html',
   '/styles.css',
-  '/app.js',
   '/manifest.json',
-  '/catalogue-seed.json',
   '/alliance-logo.png',
   '/green-gallery-logo.png',
   '/icon.svg',
@@ -52,7 +50,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        if (response && response.ok) {
+        if (response && response.ok && SHELL.includes(url.pathname) && !(response.headers.get('Cache-Control') || '').includes('no-store')) {
           const clone = response.clone();
           caches.open(CACHE).then((cache) => cache.put(event.request, clone)).catch(() => {});
         }

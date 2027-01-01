@@ -107,7 +107,8 @@ function parseCorsOrigins(raw) {
  * Time Complexity: O(L + K). Space Complexity: O(K).
  */
 function loadConfig() {
-  loadDotEnv(ENV_FILE);
+  const hosted = process.env.QUOTEDESK_RENDER === '1';
+  if (!hosted) loadDotEnv(ENV_FILE);
 
   const nodeEnv = String(process.env.NODE_ENV || 'development').trim().toLowerCase();
   const isProd = nodeEnv === 'production';
@@ -120,7 +121,7 @@ function loadConfig() {
     ? path.resolve(ROOT_DIR, dbFileEnv)
     : path.join(__dirname, 'quotedesk.sqlite');
 
-  const databaseUrl = String(process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || '').trim();
+  const databaseUrl = hosted ? require('./render').renderDatabaseUrl(process.env) : String(process.env.SUPABASE_DB_URL || process.env.DATABASE_URL || '').trim();
   if (databaseUrl && !/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
     throw new Error('SUPABASE_DB_URL / DATABASE_URL must be a valid postgres:// or postgresql:// connection string.');
   }
@@ -197,7 +198,13 @@ function loadConfig() {
     Math.min(200000, Number(process.env.AUDIT_RETENTION_ROWS) || 20000)
   );
 
+  // The legacy email-only demo is available only for explicitly selected local SQLite databases.
+  const localDemo = !databaseUrl && dbFileEnv && process.env.QUOTEDESK_LOCAL_EMAIL === 'true';
+  const mobile = localDemo ? null : Object.freeze({mode:'password'});
+  if (mobile && !dbSslRejectUnauthorized) throw Error('Enable database TLS verification for mobile login.');
   return Object.freeze({
+    hosted,
+    mobile,
     rootDir: ROOT_DIR,
     publicDir: path.join(ROOT_DIR, 'public'),
     nodeEnv,
@@ -209,12 +216,12 @@ function loadConfig() {
     dbSslRejectUnauthorized,
     dbSslForce,
     dbPoolMax,
-    apiToken,
+    apiToken: mobile ? '' : apiToken,
     jwtSecret,
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
     corsOrigins: parseCorsOrigins(process.env.CORS_ORIGIN),
     cookieSecureMode,
-    allowOpenSetup,
+    allowOpenSetup: mobile ? false : allowOpenSetup,
     seedAdminEmail,
     seedAdminPassword,
     seedAdminName,

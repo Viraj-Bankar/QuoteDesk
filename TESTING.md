@@ -33,3 +33,7 @@
 - [ ] Physically print an A4 quotation (single-page and multi-page) to confirm printer margins.
 - [ ] Install PWA on Android Chrome / iOS Safari and verify offline reload.
 - [ ] Test multi-device cloud sync against a deployed HTTPS server with `QUOTEDESK_TOKEN` configured.
+
+## Approved mobile numbers and passwords
+
+Run `npm.cmd run test:mobile` to test owner linking, partner approval, password changes, revocation and company scope in isolated SQLite. See [MOBILE-SETUP.md](MOBILE-SETUP.md) for separate live checks.

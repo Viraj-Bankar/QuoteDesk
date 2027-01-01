@@ -10,8 +10,8 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOST: 0.0.0.0
-      # Optional: set SUPABASE_DB_URL to run on Supabase Postgres (falls back to /data SQLite if unset).
-      SUPABASE_DB_URL: ${SUPABASE_DB_URL:-}
+      # Required for approved mobile login.
+      SUPABASE_DB_URL: ${SUPABASE_DB_URL:?Set SUPABASE_DB_URL}
       DB_FILE: /data/quotedesk.sqlite
       # Required: inject a unique 48-byte CSPRNG secret from your host env / secret manager.
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 random chars) before starting production}

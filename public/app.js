@@ -71,16 +71,113 @@
   let lastUserIdMem = '';
   let lastSyncMem = '';
   let pendingDeletesMem = {};
+  let dirtyRecordsMem = {};
+  let syncCursorsMem = {};
+  let bootstrappedCompaniesMem = new Set();
+  let syncConflictsMem = [];
+  let appInitializing = true;
+  let persistState = 'idle'; // idle | saving | saved | failed | offline | signed_out | conflict
+  let persistErrorMsg = '';
   let autoSyncEnabledMem = true;
   let cloudAuthStatus = { setupRequired: false, hasUsers: false, apiTokenConfigured: false, checked: false };
   let refreshPromise = null;
+  let bootstrapInFlight = {};
+  let localRevSeq = 0;
+
+  function ensureDirtyBucket(co) {
+    if (!dirtyRecordsMem[co]) {
+      dirtyRecordsMem[co] = { quotes: new Set(), clients: new Set(), products: new Set(), settings: false };
+    }
+    return dirtyRecordsMem[co];
+  }
+
+  function markRecordDirty(co, kind, id, recordObj = null) {
+    if (!co || !kind) return;
+    localRevSeq += 1;
+    if (recordObj && typeof recordObj === 'object') {
+      recordObj._localRev = localRevSeq;
+    }
+    const bucket = ensureDirtyBucket(co);
+    if (kind === 'settings') bucket.settings = true;
+    else if (id && bucket[kind]) bucket[kind].add(id);
+    updatePersistBanner();
+  }
+
+  function clearRecordDirty(co, kind, id, sentRev = undefined) {
+    const bucket = dirtyRecordsMem[co];
+    if (!bucket) return;
+    if (kind === 'settings') {
+      if (sentRev === undefined || (db.companies[co]?._localRev || 0) <= sentRev) {
+        bucket.settings = false;
+      }
+      return;
+    }
+    if (id && bucket[kind]) {
+      if (sentRev !== undefined) {
+        const list = Array.isArray(db[kind]) ? db[kind] : [];
+        const cur = list.find((x) => x.company === co && x.id === id);
+        if (cur && (cur._localRev || 0) > sentRev) return;
+      }
+      bucket[kind].delete(id);
+    }
+  }
+
+  function isRecordDirty(co, kind, id) {
+    const bucket = dirtyRecordsMem[co];
+    if (!bucket) return false;
+    if (kind === 'settings') return Boolean(bucket.settings);
+    return Boolean(id && bucket[kind]?.has(id));
+  }
+
+  function hasPendingDelete(co, kind, id) {
+    const list = pendingDeletesMem[co];
+    return Array.isArray(list) && list.some((d) => d.kind === kind && d.id === id);
+  }
+
+  function countPendingChanges() {
+    let total = 0;
+    for (const co of COMPANIES) {
+      const b = dirtyRecordsMem[co];
+      if (b) {
+        total += b.quotes.size + b.clients.size + b.products.size + (b.settings ? 1 : 0);
+      }
+      const dels = pendingDeletesMem[co];
+      if (Array.isArray(dels)) total += dels.length;
+    }
+    return total;
+  }
+
+  function recordConflict(entry) {
+    const idx = syncConflictsMem.findIndex(
+      (c) => c.company === entry.company && c.kind === entry.kind && c.id === entry.id
+    );
+    if (idx >= 0) syncConflictsMem[idx] = entry;
+    else syncConflictsMem.push(entry);
+    persistState = 'conflict';
+    updatePersistBanner();
+  }
+
+  function removeConflict(co, kind, id) {
+    syncConflictsMem = syncConflictsMem.filter((c) => !(c.company === co && c.kind === kind && c.id === id));
+    if (!syncConflictsMem.length && persistState === 'conflict') {
+      persistState = countPendingChanges() > 0 ? 'failed' : 'saved';
+    }
+    updatePersistBanner();
+  }
 
   function wipeLocalBusinessData(clearUserTrack = true) {
     for (const k of LEGACY_KEYS) {
       try { localStorage.removeItem(k); } catch { /* ignore */ }
     }
     pendingDeletesMem = {};
+    dirtyRecordsMem = {};
+    syncCursorsMem = {};
+    bootstrappedCompaniesMem = new Set();
+    syncConflictsMem = [];
+    bootstrapInFlight = {};
     lastSyncMem = '';
+    persistState = cloudUser ? 'idle' : 'signed_out';
+    persistErrorMsg = '';
     if (clearUserTrack) lastUserIdMem = '';
     db = seed();
     if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
@@ -93,6 +190,15 @@
     if (lastUserIdMem && lastUserIdMem !== user.id) {
       wipeLocalBusinessData(false);
     }
+    // Always discard any unauthenticated preview catalogue items before DB bootstrap so
+    // bundled defaults can NEVER be treated as edits or uploaded to the server.
+    if (!bootstrappedCompaniesMem.size) {
+      pendingDeletesMem = {};
+      dirtyRecordsMem = {};
+      syncCursorsMem = {};
+      syncConflictsMem = [];
+      db = seed();
+    }
     lastUserIdMem = user.id;
     const allowed = new Set(Array.isArray(user.companies) ? user.companies : []);
     if (allowed.size > 0) {
@@ -103,11 +209,14 @@
       for (const co of COMPANIES) {
         if (!allowed.has(co)) {
           db.companies[co] = freshSeed.companies[co];
+          bootstrappedCompaniesMem.delete(co);
+          delete dirtyRecordsMem[co];
+          delete pendingDeletesMem[co];
+          delete syncCursorsMem[co];
         }
       }
     }
     enforceCompanyScope();
-    loadSeedCatalogue();
   }
 
   function isCompanyAllowed(co) {
@@ -162,6 +271,7 @@
   }
 
   function apiBaseUrl() {
+    if (window.quoteDeskMobile) return location.origin;
     const raw = String(localStorage.getItem(API_URL_KEY) || '').trim().replace(/\/+$/, '');
     if (!raw) return location.origin;
     if (/^https?:\/\//i.test(raw)) return raw;
@@ -403,6 +513,9 @@
 
   let catalogueSeedPromise = null;
   async function loadSeedCatalogue() {
+    // Safety guard: NEVER load bundled defaults into memory when authenticated.
+    // The database is the sole authoritative source for authenticated users.
+    if (isCloudAuthenticated() || bootstrappedCompaniesMem.size > 0) return;
     try {
       if (!catalogueSeedPromise) {
         catalogueSeedPromise = fetch('/catalogue-seed.json', { cache: 'default' })
@@ -410,7 +523,8 @@
           .catch(() => null);
       }
       const data = await catalogueSeedPromise;
-      if (!data || typeof data !== 'object') return;
+      // Re-check after async fetch in case user signed in while fetching.
+      if (!data || typeof data !== 'object' || isCloudAuthenticated() || bootstrappedCompaniesMem.size > 0) return;
       const existingIds = new Set(db.products.map((p) => p.id));
       let added = false;
       for (const co of COMPANIES) {
@@ -436,6 +550,16 @@
   let autoSyncTimer = null;
 
   function save() {
+    if (!isCloudAuthenticated()) {
+      persistState = 'signed_out';
+      updatePersistBanner();
+      toast('Sign in to save permanently to the database.', 'warn', 3500);
+      return false;
+    }
+    if (!navigator.onLine) {
+      persistState = 'offline';
+      updatePersistBanner();
+    }
     scheduleAutoSync();
     return true;
   }
@@ -443,10 +567,292 @@
   function scheduleAutoSync() {
     if (!autoSyncEnabledMem) return;
     if (!isCloudAuthenticated() || !navigator.onLine) return;
+    if (countPendingChanges() === 0) return;
     clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(() => {
       if (!syncInProgress) cloudSync(null, true);
     }, 600);
+  }
+
+  function updatePersistBanner() {
+    const banner = $('#persistBanner');
+    const badge = $('#syncBadge');
+    const pending = countPendingChanges();
+
+    if (badge) {
+      if (!isCloudAuthenticated()) {
+        badge.className = 'sync-status err';
+        badge.textContent = 'Signed out — not saving';
+      } else if (syncConflictsMem.length > 0) {
+        badge.className = 'sync-status err';
+        badge.textContent = `${syncConflictsMem.length} conflict(s)`;
+      } else if (persistState === 'saving' || syncInProgress) {
+        badge.className = 'sync-status';
+        badge.textContent = 'Saving…';
+      } else if (persistState === 'failed') {
+        badge.className = 'sync-status err';
+        badge.textContent = pending ? `Save failed (${pending} pending)` : 'Save failed';
+      } else if (!navigator.onLine || persistState === 'offline') {
+        badge.className = 'sync-status err';
+        badge.textContent = pending ? `Offline (${pending} unsaved)` : 'Offline';
+      } else if (pending > 0) {
+        badge.className = 'sync-status';
+        badge.textContent = `${pending} unsaved`;
+      } else if (persistState === 'saved' || lastSyncMem) {
+        badge.className = 'sync-status ok';
+        badge.textContent = cloudUser ? `${(cloudUser.email || cloudUser.name)} (${cloudUser.role})` : 'Saved';
+      }
+    }
+
+    if (!banner) return;
+    if (appInitializing) {
+      banner.classList.add('hide');
+      return;
+    }
+    if (!isCloudAuthenticated()) {
+      banner.className = 'offline-banner';
+      banner.style.background = 'var(--warn-bg)';
+      banner.style.borderColor = 'var(--warn-border)';
+      banner.style.color = 'var(--warn)';
+      banner.innerHTML = `${ic('alert', 'ic-sm')}<span>Not signed in — changes will NOT be permanently saved.</span><button type="button" class="btn btn-sm" id="bannerSignInBtn" style="margin-left:8px;padding:3px 10px;height:auto">Sign in</button>`;
+      $('#bannerSignInBtn', banner)?.addEventListener('click', () => openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login'));
+      return;
+    }
+    if (syncConflictsMem.length > 0) {
+      banner.className = 'offline-banner';
+      banner.style.background = 'var(--warn-bg)';
+      banner.style.borderColor = 'var(--warn-border)';
+      banner.style.color = 'var(--warn)';
+      banner.innerHTML = `${ic('alert', 'ic-sm')}<span>${syncConflictsMem.length} sync conflict(s) detected — newer server changes preserved.</span><button type="button" class="btn btn-sm" id="bannerResolveBtn" style="margin-left:8px;padding:3px 10px;height:auto">Resolve</button>`;
+      $('#bannerResolveBtn', banner)?.addEventListener('click', openConflictsModal);
+      return;
+    }
+    if (persistState === 'failed' || (pending > 0 && !syncInProgress && persistState !== 'saving' && navigator.onLine)) {
+      banner.className = 'offline-banner';
+      banner.style.background = 'var(--bad-bg, #fef2f2)';
+      banner.style.borderColor = 'var(--bad-border, #fecaca)';
+      banner.style.color = 'var(--bad, #b91c1c)';
+      banner.innerHTML = `${ic('alert', 'ic-sm')}<span>${esc(persistErrorMsg || `${pending} change(s) failed to save to database.`)}</span><button type="button" class="btn btn-sm" id="bannerRetryBtn" style="margin-left:8px;padding:3px 10px;height:auto">Retry</button>`;
+      $('#bannerRetryBtn', banner)?.addEventListener('click', () => cloudSync(null, false));
+      return;
+    }
+    if (persistState === 'saving' || syncInProgress) {
+      banner.className = 'offline-banner';
+      banner.style.background = 'var(--surface-2)';
+      banner.style.borderColor = 'var(--line)';
+      banner.style.color = 'var(--ink-2)';
+      banner.innerHTML = `${ic('refresh', 'ic-sm')}<span>Saving changes to database…</span>`;
+      return;
+    }
+    banner.className = 'offline-banner hide';
+    banner.innerHTML = '';
+  }
+
+  /**
+   * Reliable single-record persistence to the database.
+   * Only returns { ok: true } AFTER the server confirms ACID persistence.
+   * Never discards local edits on failure or version conflict.
+   */
+  async function persistRecord(co, kind, recordObj, opts = {}) {
+    const logicalId = kind === 'settings' ? 'company-settings' : String(recordObj?.id || '');
+    if (!logicalId) return { ok: false, reason: 'invalid_id', error: 'Missing record ID' };
+    if (!isCloudAuthenticated()) {
+      persistState = 'signed_out';
+      updatePersistBanner();
+      toast('Sign in to save changes permanently to the database.', 'err', 4000);
+      return { ok: false, reason: 'signed_out', error: 'Not signed in' };
+    }
+    if (cloudUser?.role === 'viewer') {
+      toast('View-only account cannot save changes.', 'err', 3500);
+      return { ok: false, reason: 'forbidden', error: 'Read-only role' };
+    }
+    if (kind === 'settings' && cloudUser?.role === 'editor') {
+      toast('Only owners or admins can update company settings.', 'err', 3500);
+      return { ok: false, reason: 'forbidden', error: 'Insufficient role' };
+    }
+
+    const baseVersion =
+      opts.baseVersion !== undefined
+        ? opts.baseVersion
+        : recordObj && Number.isFinite(Number(recordObj._version))
+        ? Number(recordObj._version)
+        : undefined;
+
+    markRecordDirty(co, kind, logicalId, recordObj);
+    const sentRev = recordObj?._localRev || localRevSeq;
+    persistState = navigator.onLine ? 'saving' : 'offline';
+    persistErrorMsg = '';
+    updatePersistBanner();
+
+    if (!navigator.onLine) {
+      toast('Offline — change kept in memory until you reconnect. Do not close this tab before syncing.', 'warn', 4500);
+      return { ok: false, reason: 'offline', error: 'Offline' };
+    }
+
+    const payload = { ...recordObj, id: logicalId, company: co };
+    delete payload._localRev;
+    delete payload._version;
+    if (baseVersion !== undefined && !opts.force) payload.baseVersion = baseVersion;
+    if (opts.force) payload.force = true;
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (baseVersion !== undefined && !opts.force) {
+      headers['If-Match'] = `"${baseVersion}"`;
+    }
+
+    try {
+      const r = await apiFetch(
+        `/api/${co}/${kind}/${encodeURIComponent(logicalId)}`,
+        { method: 'PUT', headers, body: JSON.stringify(payload) },
+        15000
+      );
+      const data = await r.json().catch(() => ({}));
+
+      if (r.status === 409) {
+        recordConflict({
+          company: co,
+          kind,
+          id: logicalId,
+          reason: data.deleted ? 'record_deleted' : 'version_conflict',
+          serverVersion: data.serverVersion,
+          deleted: Boolean(data.deleted),
+          serverRecord: data.record || null,
+          localRecord: JSON.parse(JSON.stringify(recordObj))
+        });
+        toast('Conflict detected: this record changed on another device. Your edit is preserved for review.', 'warn', 5500);
+        return { ok: false, reason: 'conflict', ...data };
+      }
+
+      if (!r.ok) {
+        const msg = data.error || `Save failed (HTTP ${r.status})`;
+        persistState = 'failed';
+        persistErrorMsg = msg;
+        updatePersistBanner();
+        toast(`Could not save: ${msg}`, 'err', 4500);
+        return { ok: false, reason: 'error', error: msg };
+      }
+
+      const ver = Number(data.version) || 1;
+      const serverRec = data.record || payload;
+      if (kind === 'settings') {
+        const { id: _id, updatedAt: _u, version: _v, company: _c, ...rest } = serverRec;
+        if ((db.companies[co]?._localRev || 0) <= sentRev) {
+          db.companies[co] = { ...db.companies[co], ...rest, _version: ver, updatedAt: data.updatedAt };
+          ensureCompanyBanks(db.companies[co]);
+        } else {
+          db.companies[co]._version = ver;
+        }
+      } else if (Array.isArray(db[kind])) {
+        const merged = { ...serverRec, id: logicalId, company: co, _version: ver, updatedAt: data.updatedAt };
+        const ix = db[kind].findIndex((x) => x.company === co && x.id === logicalId);
+        if (ix < 0) db[kind].push(merged);
+        else if ((db[kind][ix]._localRev || 0) <= sentRev) db[kind][ix] = merged;
+        else db[kind][ix]._version = ver;
+      }
+
+      clearRecordDirty(co, kind, logicalId, sentRev);
+      removeConflict(co, kind, logicalId);
+      lastSyncMem = data.updatedAt || new Date().toISOString();
+      persistState = syncConflictsMem.length ? 'conflict' : countPendingChanges() > 0 ? 'failed' : 'saved';
+      persistErrorMsg = '';
+      updatePersistBanner();
+      return { ok: true, id: logicalId, version: ver, updatedAt: data.updatedAt, record: serverRec };
+    } catch (err) {
+      const msg = err.name === 'AbortError' ? 'Save timed out — check connection and retry' : `Save failed: ${err.message}`;
+      persistState = navigator.onLine ? 'failed' : 'offline';
+      persistErrorMsg = msg;
+      updatePersistBanner();
+      toast(msg, 'err', 4500);
+      return { ok: false, reason: 'network', error: msg };
+    }
+  }
+
+  /**
+   * Reliable single-record deletion with atomic version check and retry tracking.
+   */
+  async function deleteRecordOnServer(co, kind, id, baseVersion) {
+    if (!isCloudAuthenticated()) {
+      persistState = 'signed_out';
+      updatePersistBanner();
+      toast('Sign in to delete records from the database.', 'err', 4000);
+      return { ok: false, reason: 'signed_out' };
+    }
+    if (cloudUser?.role === 'viewer') {
+      toast('View-only account cannot delete records.', 'err', 3500);
+      return { ok: false, reason: 'forbidden' };
+    }
+    queuePendingDelete(co, kind, id, baseVersion);
+    persistState = navigator.onLine ? 'saving' : 'offline';
+    persistErrorMsg = '';
+    updatePersistBanner();
+
+    if (!navigator.onLine) {
+      toast('Offline — deletion queued until you reconnect.', 'warn', 4500);
+      return { ok: false, reason: 'offline' };
+    }
+
+    const headers = {};
+    if (Number.isFinite(Number(baseVersion))) {
+      headers['If-Match'] = `"${Number(baseVersion)}"`;
+    }
+
+    try {
+      const r = await apiFetch(
+        `/api/${co}/${kind}/${encodeURIComponent(id)}`,
+        { method: 'DELETE', headers },
+        15000
+      );
+      const data = await r.json().catch(() => ({}));
+      if (r.status === 409) {
+        const pMap = loadPendingDeletes();
+        if (Array.isArray(pMap[co])) {
+          pMap[co] = pMap[co].filter((d) => !(d.kind === kind && d.id === id));
+          if (!pMap[co].length) delete pMap[co];
+          savePendingDeletes(pMap);
+        }
+        recordConflict({
+          company: co,
+          kind,
+          id,
+          reason: 'delete_version_conflict',
+          serverVersion: data.serverVersion,
+          deleted: false,
+          serverRecord: data.record || null,
+          localRecord: null
+        });
+        toast('Record was modified on another device before deletion. Review the conflict before deleting.', 'warn', 5500);
+        return { ok: false, reason: 'conflict', ...data };
+      }
+      if (!r.ok) {
+        const msg = data.error || `Delete failed (HTTP ${r.status})`;
+        persistState = 'failed';
+        persistErrorMsg = msg;
+        updatePersistBanner();
+        toast(`Could not delete: ${msg}`, 'err', 4500);
+        return { ok: false, reason: 'error', error: msg };
+      }
+      const pMap = loadPendingDeletes();
+      if (Array.isArray(pMap[co])) {
+        pMap[co] = pMap[co].filter((d) => !(d.kind === kind && d.id === id));
+        if (!pMap[co].length) delete pMap[co];
+        savePendingDeletes(pMap);
+      }
+      clearRecordDirty(co, kind, id);
+      removeConflict(co, kind, id);
+      if (Array.isArray(db[kind])) {
+        db[kind] = db[kind].filter((x) => !(x.id === id && x.company === co));
+      }
+      persistState = syncConflictsMem.length ? 'conflict' : countPendingChanges() > 0 ? 'failed' : 'saved';
+      updatePersistBanner();
+      return { ok: true, ...data };
+    } catch (err) {
+      const msg = err.name === 'AbortError' ? 'Delete timed out — retry when online' : `Delete failed: ${err.message}`;
+      persistState = navigator.onLine ? 'failed' : 'offline';
+      persistErrorMsg = msg;
+      updatePersistBanner();
+      toast(msg, 'err', 4500);
+      return { ok: false, reason: 'network', error: msg };
+    }
   }
 
   function companyData() {
@@ -1039,6 +1445,14 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const tm = document.querySelector('meta[name="theme-color"]');
     if (tm) tm.content = company === 'green-gallery' ? '#0e3d2b' : '#173c9c';
 
+    if (isCloudAuthenticated() && navigator.onLine) {
+      if (!bootstrappedCompaniesMem.has(company)) {
+        bootstrapCompanyFromServer(company).then(() => refreshShellDataOnly()).catch(() => {});
+      } else {
+        pullRemoteChanges(company).then((changed) => { if (changed) refreshShellDataOnly(); }).catch(() => {});
+      }
+    }
+
     // Slide the metallic pill smoothly and show brief skeletal refresh before revealing new workspace.
     const track = $('.ws-pill-track');
     if (track) {
@@ -1261,6 +1675,21 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   }
 
   function shell() {
+    if (window.quoteDeskMobile && !appInitializing && !cloudUser) {
+      $('#app').innerHTML = '<div class="phone-stage"><button class="btn btn-primary" id="retryLogin">Reconnect to QuoteDesk</button></div>';
+      $('#retryLogin').onclick = () => location.replace('/');
+      return;
+    }
+    if (appInitializing) {
+      document.documentElement.dataset.theme = company;
+      $('#app').innerHTML = `<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:var(--ink-2)">
+        <div class="brand-mark" style="width:44px;height:44px;border-radius:12px"><span class="brand-mark-txt" style="font-size:17px">${company === 'green-gallery' ? 'GG' : 'A'}</span></div>
+        <div style="font-weight:600;font-size:15px;color:var(--ink)">Loading QuoteDesk workspace…</div>
+        <div style="font-size:12.5px;color:var(--muted)">Fetching latest records from database</div>
+      </div>`;
+      return;
+    }
+
     document.documentElement.dataset.theme = company;
     const tm = document.querySelector('meta[name="theme-color"]');
     if (tm) tm.content = company === 'green-gallery' ? '#0e3d2b' : '#173c9c';
@@ -1295,7 +1724,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         <div class="sidebar-foot">
           <div class="sidebar-storage">
             ${ic('shield', 'ic-sm')}
-            <span>${cloudUser ? `Signed in as ${esc(cloudUser.name)} (${esc(cloudUser.role)}). Sync ready.` : 'Local mode. Sign in under Settings for secure cloud sync.'}</span>
+            <span>${cloudUser ? `Signed in as ${esc(cloudUser.name)} (${esc(cloudUser.role)}). Database sync active.` : 'Signed out. Sign in to save changes permanently to the database.'}</span>
           </div>
         </div>
       </aside>
@@ -1325,8 +1754,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         </header>
 
         <div class="offline-banner ${online ? 'hide' : ''}" id="offlineBanner" role="status">
-          ${ic('alert', 'ic-sm')}<span>Working offline — changes are saved safely on this device</span>
+          ${ic('alert', 'ic-sm')}<span>Working offline — unsaved changes are kept in memory until you reconnect</span>
         </div>
+        <div class="offline-banner hide" id="persistBanner" role="status" aria-live="polite"></div>
 
         <div class="ws-rail" aria-label="Company workspace switcher">
           <div class="ws-pill-track" data-active="${company}" role="tablist" aria-label="Switch company workspace">
@@ -1385,6 +1815,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     bindSwipeGestures();
     bindNavDockScrub();
     renderPage();
+    updatePersistBanner();
     requestAnimationFrame(() => positionDockThumb(activeDockSlot()));
     setTimeout(() => positionDockThumb(activeDockSlot()), 80);
   }
@@ -2333,6 +2764,19 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         </div>
       </section>
 
+      ${window.quoteDeskMobile?.hosted ? (cloudUser?.role === 'owner' ? `
+      <div class="accordion" id="accBackup">
+        <button type="button" class="acc-head" data-settings-acc>
+          <span class="acc-title">${ic('download')}Business data export</span>
+          <span class="acc-chev">${ic('chevDown','ic-sm')}</span>
+        </button>
+        <div class="acc-collapse"><div class="acc-inner"><div class="acc-body">
+          <p class="field-hint">Download saved quotes, clients, products and settings. These files exclude accounts and passwords. Online restore is disabled.</p>
+          <div class="actions">
+            ${cloudUser.companies.map(co=>`<button class="btn" type="button" data-download-company="${esc(co)}">Download ${co === 'alliance' ? 'Alliance' : 'Green Gallery'} JSON</button>`).join('')}
+          </div>
+        </div></div></div>
+      </div>` : '') : `
       <div class="accordion" id="accBackup">
         <button type="button" class="acc-head" data-settings-acc>
           <span class="acc-title">${ic('download')}Data Backup & Restore</span>
@@ -2348,11 +2792,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         </div></div></div>
       </div>
 
+      `}
       <div class="accordion" id="accCloud">
         <button type="button" class="acc-head" data-settings-acc>
           <span class="acc-title">${ic('cloud')}Cloud Account &amp; Synchronization</span>
           <div class="actions" style="gap:8px">
-            <span class="sync-status ${cloudUser ? 'ok' : ''}" id="syncBadge">${cloudUser ? esc(`${cloudUser.email} (${cloudUser.role})`) : lastSync ? 'Synced ' + esc(relTime(lastSync)) : 'Local only'}</span>
+            <span class="sync-status ${cloudUser ? 'ok' : ''}" id="syncBadge">${cloudUser ? esc(`${(cloudUser.email || cloudUser.name)} (${cloudUser.role})`) : lastSync ? 'Synced ' + esc(relTime(lastSync)) : 'Local only'}</span>
             <span class="acc-chev">${ic('chevDown', 'ic-sm')}</span>
           </div>
         </button>
@@ -2361,7 +2806,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             ${ic(cloudUser ? 'shield' : 'info', 'ic-sm')}
             <span>${
               cloudUser
-                ? `Signed in as <strong>${esc(cloudUser.name)}</strong> (${esc(cloudUser.email)}) · Role: <strong>${esc(cloudUser.role)}</strong>`
+                ? `Signed in as <strong>${esc(cloudUser.name)}</strong>${cloudUser.email ? ' (' + esc(cloudUser.email) + ')' : ''} · Role: <strong>${esc(cloudUser.role)}</strong>`
                 : cloudAuthStatus.setupRequired
                 ? 'First-run setup is ready. Create your workspace <strong>owner</strong> account to enable secure cloud sync.'
                 : 'Sign in with your QuoteDesk account for encrypted cloud sync, audit logs, and multi-device backup.'
@@ -2370,8 +2815,11 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           <div class="actions" style="margin-bottom:16px">
             ${
               cloudUser
-                ? `<button type="button" class="btn" id="openChangePwBtn">${ic('shield', 'ic-sm')}<span>Change password</span></button>
-                   ${['owner', 'admin'].includes(cloudUser.role) ? `<button type="button" class="btn" id="openTeamBtn">${ic('users', 'ic-sm')}<span>Manage team</span></button>` : ''}
+                ? `${window.quoteDeskMobile
+                    ? (cloudUser.role === 'owner' ? '<button class="btn btn-primary" type="button" id="openMobileBtn">Mobile access</button>' : '') +
+                      '<button type="button" class="btn" id="openChangePwBtn">Change password</button>'
+                    : `<button type="button" class="btn" id="openChangePwBtn">${ic('shield', 'ic-sm')}<span>Change password</span></button>
+                   ${['owner', 'admin'].includes(cloudUser.role) ? `<button type="button" class="btn" id="openTeamBtn">${ic('users', 'ic-sm')}<span>Manage team</span></button>` : ''}`}
                    <button type="button" class="btn" id="cloudSignOutBtn">${ic('x', 'ic-sm')}<span>Sign out</span></button>
                    <button type="button" class="btn btn-danger" id="cloudSignOutAllBtn">${ic('alert', 'ic-sm')}<span>Sign out all devices</span></button>`
                 : cloudAuthStatus.setupRequired
@@ -2381,10 +2829,10 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
                    <button type="button" class="btn" id="openSetupBtn" style="display:none">${ic('shield', 'ic-sm')}<span>Create owner account</span></button>`
             }
           </div>
-          <div class="form-grid">
+          <div class="form-grid ${window.quoteDeskMobile ? 'hide' : ''}">
             <div class="field span-2">
               <label>Cloud API base URL ${tip('Leave blank to use this server automatically (same origin). Or paste your hosted HTTPS API URL.')}</label>
-              <input id="apiUrl" type="url" placeholder="Same origin (default)" value="${esc(localStorage.getItem(API_URL_KEY) || '')}">
+              <input id="apiUrl" ${window.quoteDeskMobile ? 'disabled' : ''} type="url" placeholder="Same origin (default)" value="${esc(localStorage.getItem(API_URL_KEY) || '')}">
             </div>
           </div>
           <p class="field-hint" style="margin:8px 0 0">Authentication uses <strong>HttpOnly, SameSite=Strict</strong> session cookies with CSRF protection and rotating refresh tokens. Owner-level bearer tokens are disabled in the browser.</p>
@@ -2884,6 +3332,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       arr[idx] = {
         ...arr[idx],
         productId: prod.id,
+        itemType: prod.itemType || (bucket === 'otherItems' ? 'other' : 'plant'),
+        category: prod.category || '',
+        code: prod.code || '',
         name: prod.name,
         description: prod.description || '',
         sizeWeight: prod.sizeWeight || '',
@@ -3189,13 +3640,15 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       toast(`Rounded by ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`);
     };
 
-    $('#saveAsClientBtn', m).onclick = () => {
+    $('#saveAsClientBtn', m).onclick = async (e) => {
       const name = $('#qClientCompany', m).value.trim();
       if (!name) return showFieldError($('#qClientCompany', m), 'Enter a client name first');
-      const existing = db.clients.find((x) => x.company === company && (x.companyName || x.name || '').toLowerCase() === name.toLowerCase());
+      const btn = e.currentTarget;
+      const existing = db.clients.find((x) => x.company === targetCo && (x.companyName || x.name || '').toLowerCase() === name.toLowerCase());
       const payload = {
+        ...(existing || {}),
         id: existing?.id || uid(),
-        company,
+        company: targetCo,
         companyName: name,
         email: $('#qClientEmail', m).value.trim(),
         phone: $('#qClientPhone', m).value.trim(),
@@ -3203,10 +3656,10 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         gstin: $('#qClientGstin', m).value.trim(),
         address: $('#qClientAddress', m).value.trim()
       };
-      if (existing) Object.assign(existing, payload);
-      else db.clients.push(payload);
-      save();
-      toast(existing ? 'Client details updated' : 'Saved to client directory');
+      btn.disabled = true;
+      const res = await persistRecord(targetCo, 'clients', payload);
+      btn.disabled = false;
+      if (res.ok) toast(existing ? 'Client details updated' : 'Saved to client directory');
     };
 
     const saveQuote = async (goPreview, triggerBtn) => {
@@ -3232,8 +3685,38 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       return runButtonState(
         triggerBtn,
         async () => {
+          const bankNameVal = $('#qBank', m).value.trim();
+          const holderVal = $('#qHolder', m).value.trim();
+          const accountVal = $('#qAccount', m).value.trim();
+          const ifscVal = $('#qIfsc', m).value.trim();
+          const selBankObj = savedBanks.find((b) => b.id === $('#qBankSelect', m)?.value) || null;
+          // Preserve original companySnapshot on existing quotations so settings updates
+          // never rewrite historical PDFs; capture a fresh snapshot for new quotes.
+          const companySnapshot =
+            editing?.companySnapshot
+              ? JSON.parse(JSON.stringify(editing.companySnapshot))
+              : {
+                  name: co.name || '',
+                  legalName: co.legalName || '',
+                  prefix: co.prefix || '',
+                  address: co.address || '',
+                  state: co.state || '',
+                  gstin: co.gstin || '',
+                  phone: co.phone || '',
+                  email: co.email || '',
+                  website: co.website || ''
+                };
+          const bankDetails = {
+            id: selBankObj?.id || current.bankDetails?.id || '',
+            label: selBankObj?.label || current.bankDetails?.label || '',
+            bank: bankNameVal,
+            holder: holderVal,
+            account: accountVal,
+            ifsc: ifscVal
+          };
           const data = {
             ...current,
+            company: targetCo,
             clientCompany,
             clientEmail: $('#qClientEmail', m).value.trim(),
             clientPhone: $('#qClientPhone', m).value.trim(),
@@ -3243,10 +3726,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             subject: $('#qSubject', m).value.trim(),
             due: $('#qDue', m).value,
             paymentTerms,
-            bank: $('#qBank', m).value.trim(),
-            holder: $('#qHolder', m).value.trim(),
-            account: $('#qAccount', m).value.trim(),
-            ifsc: $('#qIfsc', m).value.trim(),
+            bank: bankNameVal,
+            holder: holderVal,
+            account: accountVal,
+            ifsc: ifscVal,
+            bankDetails,
+            companySnapshot,
             custom: customObj,
             items: JSON.parse(JSON.stringify(items)),
             otherItems: isGgQuote ? JSON.parse(JSON.stringify(otherItems)) : [],
@@ -3270,14 +3755,19 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           data.status = normalizeStatus(current.status);
 
           if (editing) {
-            let ix = db.quotes.findIndex((x) => x.id === editing.id && x.company === company);
-            if (ix < 0) ix = db.quotes.findIndex((x) => x.id === editing.id);
+            data._version = editing._version;
+            let ix = db.quotes.findIndex((x) => x.id === editing.id && x.company === targetCo);
             if (ix >= 0) db.quotes[ix] = data;
             else db.quotes.push(data);
           } else {
             db.quotes.push(data);
           }
-          if (!save()) return false;
+
+          const res = await persistRecord(targetCo, 'quotes', data);
+          if (!res.ok) {
+            if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+            return false;
+          }
           toast(editing ? 'Quotation updated' : 'Quotation saved');
           setTimeout(() => {
             mObj.close();
@@ -3338,16 +3828,20 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   function showPreview(id) {
     const q = db.quotes.find((x) => x.id === id && x.company === company) || db.quotes.find((x) => x.id === id);
     if (!q) return;
-    const c = companyDataFor(q.company);
+    const liveCo = companyDataFor(q.company);
+    // Use the immutable company snapshot stored on the quotation so future company
+    // settings edits never rewrite historical quotations.
+    const c = q.companySnapshot ? { ...q.companySnapshot, params: liveCo.params } : liveCo;
     const recipient = q.clientCompany || q.clientName || 'Customer';
     const live = quoteTotals(JSON.parse(JSON.stringify(q)));
     const lc = live.calc;
     const hasLineDisc = (q.items || []).some((x) => safeNum(x.discount) > 0);
     const same = isSameState(q.clientState, c.state);
-    const bank = q.bank ?? c.bank;
-    const holder = q.holder ?? c.holder;
-    const account = q.account ?? c.account;
-    const ifsc = q.ifsc ?? c.ifsc;
+    const hasBankSnapshot = Boolean(q.bankDetails || q.bank !== undefined || q.account !== undefined || q.ifsc !== undefined);
+    const bank = hasBankSnapshot ? (q.bankDetails?.bank ?? q.bank ?? '') : c.bank;
+    const holder = hasBankSnapshot ? (q.bankDetails?.holder ?? q.holder ?? '') : c.holder;
+    const account = hasBankSnapshot ? (q.bankDetails?.account ?? q.account ?? '') : c.account;
+    const ifsc = hasBankSnapshot ? (q.bankDetails?.ifsc ?? q.ifsc ?? '') : c.ifsc;
     const cParams = Array.isArray(c.params) ? c.params : companyParams();
     const customEntries = Object.entries(q.custom || {}).filter(([, v]) => String(v || '').trim());
 
@@ -3942,16 +4436,16 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   async function deleteQuoteFlow(id) {
     const ok = await confirmDialog({
       title: 'Delete quotation?',
-      message: `Quotation ${id} will be permanently removed from this device.`,
+      message: `Quotation ${id} will be permanently removed.`,
       confirmText: 'Hold to delete',
       holdToConfirm: true,
       danger: true
     });
     if (!ok) return false;
     const targetQuote = db.quotes.find((x) => x.id === id && x.company === company);
-    if (targetQuote) queuePendingDelete(company, 'quotes', targetQuote.id, targetQuote._version);
-    db.quotes = db.quotes.filter((x) => !(x.id === id && x.company === company));
-    save();
+    if (!targetQuote) return false;
+    const res = await deleteRecordOnServer(company, 'quotes', targetQuote.id, targetQuote._version);
+    if (!res.ok) return false;
     render();
     toast(`Deleted ${id}`);
     return true;
@@ -3992,9 +4486,11 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       runButtonState(
         e.currentTarget,
         async () => {
+          const targetCo = c?.company || company;
           const x = {
+            ...(c || {}),
             id: c?.id || uid(),
-            company,
+            company: targetCo,
             companyName,
             contactPerson: $('#clContact', m).value.trim(),
             email: $('#clEmail', m).value.trim(),
@@ -4005,7 +4501,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           };
           if (c) Object.assign(c, x);
           else db.clients.push(x);
-          if (!save()) return false;
+          const res = await persistRecord(targetCo, 'clients', x);
+          if (!res.ok) {
+            if (!c) db.clients = db.clients.filter((it) => it.id !== x.id);
+            if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+            return false;
+          }
           toast(c ? 'Client updated' : 'Client added');
           setTimeout(() => {
             mObj.close();
@@ -4096,29 +4597,38 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       runButtonState(
         e.currentTarget,
         async () => {
+          const targetCo = p?.company || company;
           const x = {
+            ...(p || {}),
             id: p?.id || uid(),
-            company,
+            company: targetCo,
             itemType: effectiveType,
+            category: p?.category || '',
             name,
-            height: $('#prHeight', m)?.value.trim() || '',
-            bagSize: $('#prBagSize', m)?.value.trim() || '',
+            height: $('#prHeight', m)?.value.trim() ?? (p?.height || ''),
+            bagSize: $('#prBagSize', m)?.value.trim() ?? (p?.bagSize || ''),
             code: $('#prCode', m).value.trim(),
             hsn: $('#prHsn', m).value.trim(),
             unit: $('#prUnit', m).value.trim() || 'Nos',
             rate: safeNum($('#prRate', m).value),
             gst: safeNum($('#prGst', m).value, 0, 100),
-            sizeWeight: $('#prSizeWeight', m)?.value.trim() || '',
+            sizeWeight: $('#prSizeWeight', m)?.value.trim() ?? (p?.sizeWeight || ''),
             description: $('#prDesc', m).value.trim(),
-            image: hasImg ? imgData : ''
+            image: hasImg ? imgData : (p?.image || '')
           };
           if (p) Object.assign(p, x);
           else db.products.push(x);
-          if (!save()) return false;
+          const res = await persistRecord(targetCo, 'products', x);
+          if (!res.ok) {
+            if (!p) db.products = db.products.filter((it) => it.id !== x.id);
+            if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+            return false;
+          }
+          const savedItem = db.products.find((it) => it.company === targetCo && it.id === x.id) || x;
           setTimeout(() => {
             mObj.close();
             if (onSaved) {
-              onSaved(x);
+              onSaved(savedItem);
               toast('Item created & linked');
             } else {
               render();
@@ -4166,13 +4676,22 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     });
     $$('[data-status-id]').forEach((sel) => {
       sel.onclick = (e) => e.stopPropagation();
-      sel.onchange = () => {
+      sel.onchange = async () => {
         const q = db.quotes.find((x) => x.id === sel.dataset.statusId && x.company === company);
         if (!q) return;
+        const prevStatus = q.status;
+        const prevUpdated = q.updated;
         q.status = sel.value;
         q.updated = new Date().toISOString();
         sel.className = `status-sel ${sel.value}`;
-        save();
+        const res = await persistRecord(company, 'quotes', q);
+        if (!res.ok) {
+          q.status = prevStatus;
+          q.updated = prevUpdated;
+          sel.value = prevStatus;
+          sel.className = `status-sel ${prevStatus}`;
+          return;
+        }
         toast(`Marked as ${sel.value}`);
         if (page === 'quotes') {
           const tabs = $('.filter-tabs');
@@ -4214,19 +4733,19 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   function bindClientRows() {
     $$('[data-editclient]').forEach((b) => {
       b.onclick = () => {
-        const c = db.clients.find((x) => x.id === b.dataset.editclient);
+        const c = db.clients.find((x) => x.id === b.dataset.editclient && x.company === company);
         if (c) clientModal(c);
       };
     });
     $$('[data-quoteclient]').forEach((b) => {
       b.onclick = () => {
-        const c = db.clients.find((x) => x.id === b.dataset.quoteclient);
+        const c = db.clients.find((x) => x.id === b.dataset.quoteclient && x.company === company);
         if (c) quoteModal(null, c);
       };
     });
     $$('[data-delclient]').forEach((b) => {
       b.onclick = async () => {
-        const c = db.clients.find((x) => x.id === b.dataset.delclient);
+        const c = db.clients.find((x) => x.id === b.dataset.delclient && x.company === company);
         if (!c) return;
         const ok = await confirmDialog({
           title: 'Delete client?',
@@ -4235,9 +4754,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           holdToConfirm: true
         });
         if (!ok) return;
-        queuePendingDelete(c.company || company, 'clients', c.id, c._version);
-        db.clients = db.clients.filter((x) => x.id !== c.id);
-        save();
+        const res = await deleteRecordOnServer(c.company || company, 'clients', c.id, c._version);
+        if (!res.ok) return;
         render();
         toast('Client deleted');
       };
@@ -4249,13 +4767,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   function bindProductRows() {
     $$('[data-editproduct]').forEach((b) => {
       b.onclick = () => {
-        const p = db.products.find((x) => x.id === b.dataset.editproduct);
+        const p = db.products.find((x) => x.id === b.dataset.editproduct && x.company === company);
         if (p) productModal(p);
       };
     });
     $$('[data-delproduct]').forEach((b) => {
       b.onclick = async () => {
-        const p = db.products.find((x) => x.id === b.dataset.delproduct);
+        const p = db.products.find((x) => x.id === b.dataset.delproduct && x.company === company);
         if (!p) return;
         const ok = await confirmDialog({
           title: 'Delete item?',
@@ -4264,9 +4782,8 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           holdToConfirm: true
         });
         if (!ok) return;
-        queuePendingDelete(p.company || company, 'products', p.id, p._version);
-        db.products = db.products.filter((x) => x.id !== p.id);
-        save();
+        const res = await deleteRecordOnServer(p.company || company, 'products', p.id, p._version);
+        if (!res.ok) return;
         render();
         toast('Item deleted');
       };
@@ -4418,7 +4935,11 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         runButtonState(
           e.currentTarget,
           async () => {
-            if (!save()) return false;
+            const res = await persistRecord(company, 'settings', { ...companyData(), id: 'company-settings' });
+            if (!res.ok) {
+              if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+              return false;
+            }
             toast('Custom fields saved');
             return true;
           },
@@ -4435,8 +4956,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           danger: false
         });
         if (!ok) return;
+        const prev = companyData().params;
         companyData().params = defaultParams();
-        save();
+        const res = await persistRecord(company, 'settings', { ...companyData(), id: 'company-settings' });
+        if (!res.ok) {
+          companyData().params = prev;
+          return;
+        }
         renderPage();
         toast('Starter fields restored');
       });
@@ -4477,7 +5003,9 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           e.currentTarget,
           async () => {
             const c = companyData();
-            Object.assign(c, {
+            const updated = {
+              ...c,
+              id: 'company-settings',
               name: $('#coName').value.trim() || c.name,
               prefix: $('#coPrefix').value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'QTE',
               address: $('#coAddress').value.trim(),
@@ -4488,9 +5016,14 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
               validity: Math.max(1, Math.min(365, Number($('#coValidity').value) || 15)),
               note: $('#coNote').value,
               terms: $('#coTerms').value
-            });
-            syncLegacyBankFields(c);
-            if (!save()) return false;
+            };
+            syncLegacyBankFields(updated);
+            Object.assign(c, updated);
+            const res = await persistRecord(company, 'settings', c);
+            if (!res.ok) {
+              if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+              return false;
+            }
             toast('Company settings saved');
             setTimeout(() => render(), 450);
             return true;
@@ -4507,11 +5040,17 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         };
       });
       $$('[data-setbank]').forEach((b) => {
-        b.onclick = () => {
+        b.onclick = async () => {
           const c = companyData();
+          const prevBanks = JSON.parse(JSON.stringify(companyBanks(c)));
           for (const acc of companyBanks(c)) acc.isDefault = acc.id === b.dataset.setbank;
           syncLegacyBankFields(c);
-          save();
+          const res = await persistRecord(company, 'settings', { ...c, id: 'company-settings' });
+          if (!res.ok) {
+            c.banks = prevBanks;
+            syncLegacyBankFields(c);
+            return;
+          }
           renderPage();
           toast('Default bank account updated');
         };
@@ -4529,19 +5068,49 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             holdToConfirm: true
           });
           if (!ok) return;
+          const prevBanks = JSON.parse(JSON.stringify(banks));
           c.banks = banks.filter((x) => x.id !== target.id);
           if (c.banks.length && !c.banks.some((x) => x.isDefault)) c.banks[0].isDefault = true;
           syncLegacyBankFields(c);
-          save();
+          const res = await persistRecord(company, 'settings', { ...c, id: 'company-settings' });
+          if (!res.ok) {
+            c.banks = prevBanks;
+            syncLegacyBankFields(c);
+            return;
+          }
           renderPage();
           toast('Bank account removed');
         };
       });
       on('backup', backup);
+      $$('[data-download-company]').forEach(btn => {
+        btn.onclick = async () => {
+          const co = btn.dataset.downloadCompany;
+          if (!COMPANIES.includes(co)) return;
+          btn.disabled = true;
+          try {
+            const response = await apiFetch('/api/' + co + '/backup', {}, 60000);
+            if (!response.ok) throw Error('Download failed. Check your connection and owner login.');
+            const payload = await response.json();
+            if (payload.company !== co || payload.format !== 'quotedesk-company-backup') throw Error('Unexpected export format.');
+            const link = document.createElement('a');
+            const objectURL = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)], {type:'application/json'}));
+            link.href = objectURL;
+            link.download = 'quotedesk-' + co + '-backup-' + new Date().toISOString().slice(0,10) + '.json';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(objectURL),60000);
+          } catch(err) {
+            toast(err.message,'err');
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
       on('openSignInBtn', () => openAuthModal('login'));
       on('openSetupBtn', () => openAuthModal('setup'));
       on('openChangePwBtn', () => openChangePasswordModal());
       on('openTeamBtn', () => openTeamModal());
+      on('openMobileBtn', () => window.quoteDeskMobile.team({modal, apiFetch, esc, cloudUser, toast}));
       on('cloudSignOutBtn', async () => {
         let serverConfirmed = false;
         try {
@@ -4550,8 +5119,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         } catch {
           serverConfirmed = false;
         }
+        if (window.quoteDeskMobile && !serverConfirmed) {
+          toast('Sign out was not confirmed. Reconnect and try again.', 'err');
+          return;
+        }
         cloudUser = null;
         wipeLocalBusinessData();
+        if (window.quoteDeskMobile) return location.replace('/');
         await probeCloudAuth(true);
         render();
         if (serverConfirmed) {
@@ -4574,6 +5148,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
           cloudUser = null;
           wipeLocalBusinessData();
+          if (window.quoteDeskMobile) return location.replace('/');
           render();
           toast('All sessions revoked & local cache cleared');
         } catch (err) {
@@ -4594,7 +5169,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           if (badge) {
             badge.className = `sync-status ${data.configured || data.authModes?.setupRequired ? 'ok' : ''}`;
             badge.textContent = cloudUser
-              ? `${cloudUser.email} (${cloudUser.role})`
+              ? `${(cloudUser.email || cloudUser.name)} (${cloudUser.role})`
               : data.authModes?.setupRequired
               ? 'Ready for owner setup'
               : data.configured
@@ -4717,7 +5292,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         db = x;
         if (save()) {
           render();
-          toast('Backup restored successfully');
+          toast('Loaded into this browser only. No database restore was confirmed.', 'warn', 6000);
         }
       } catch (err) {
         toast('Could not restore: ' + err.message, 'err', 4200);
@@ -4781,7 +5356,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           8000
         );
         if (!r.ok) {
+          if (window.quoteDeskMobile && r.status !== 401 && r.status !== 403) return false;
           cloudUser = null;
+          if (window.quoteDeskMobile) {
+            wipeLocalBusinessData();
+            location.replace('/');
+          }
           return false;
         }
         const data = await r.json();
@@ -4830,14 +5410,269 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     return r;
   }
 
+  function ensureCursorBucket(co) {
+    if (!syncCursorsMem[co]) {
+      syncCursorsMem[co] = {
+        quotes: { updatedAt: '', id: '' },
+        clients: { updatedAt: '', id: '' },
+        products: { updatedAt: '', id: '' },
+        settings: { updatedAt: '', id: '' }
+      };
+    }
+    return syncCursorsMem[co];
+  }
+
+  function mergeRemoteItem(co, kind, item) {
+    if (!item || !item.id) return false;
+    // Protect unsaved local edits and pending deletes from being overwritten by remote pulls.
+    if (isRecordDirty(co, kind, item.id) || hasPendingDelete(co, kind, item.id)) return false;
+
+    const ver = Number(item.version) || 1;
+    if (kind === 'settings') {
+      if (item.id !== 'company-settings' || item.deletedAt) return false;
+      const { id: _id, updatedAt: _u, version: _v, company: _c, ...rest } = item;
+      const curVer = Number(db.companies[co]?._version) || 0;
+      if (ver >= curVer) {
+        db.companies[co] = { ...db.companies[co], ...rest, _version: ver, updatedAt: item.updatedAt };
+        ensureCompanyBanks(db.companies[co]);
+        return true;
+      }
+      return false;
+    }
+
+    if (!Array.isArray(db[kind])) return false;
+    if (item.deletedAt) {
+      const before = db[kind].length;
+      db[kind] = db[kind].filter((x) => !(x.id === item.id && x.company === co));
+      return db[kind].length !== before;
+    }
+    const i = db[kind].findIndex((x) => x.id === item.id && x.company === co);
+    const merged = { ...item, company: co, _version: ver };
+    if (i < 0) {
+      db[kind].push(merged);
+      return true;
+    }
+    if (ver >= (Number(db[kind][i]._version) || 0)) {
+      db[kind][i] = merged;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Pulls all remote records/deltas for a company using paginated cursor requests.
+   * Scales safely past 500+ quotations, products, or clients and never skips same-ms rows.
+   */
+  async function pullRemoteChanges(co, opts = {}) {
+    const fullRefresh = Boolean(opts.fullRefresh);
+    const cursors = ensureCursorBucket(co);
+    const includeDeleted = fullRefresh ? false : true;
+    let anyChanged = false;
+
+    for (const kind of ['settings', 'products', 'clients', 'quotes']) {
+      let since = fullRefresh ? '' : (cursors[kind]?.updatedAt || '');
+      let afterId = fullRefresh ? '' : (cursors[kind]?.id || '');
+      let hasMore = true;
+      let pages = 0;
+
+      while (hasMore && pages < 50) {
+        pages += 1;
+        const params = new URLSearchParams({
+          kind,
+          limit: '200',
+          includeDeleted: includeDeleted ? '1' : '0'
+        });
+        if (since) params.set('since', since);
+        if (afterId) params.set('afterId', afterId);
+
+        const r = await apiFetch(`/api/${co}/changes?${params.toString()}`, {}, 20000);
+        if (!r.ok) {
+          const errData = await r.json().catch(() => ({}));
+          throw new Error(errData.error || `Failed to load ${kind} (${r.status})`);
+        }
+        const data = await r.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+        for (const item of items) {
+          if (mergeRemoteItem(co, kind, item)) anyChanged = true;
+        }
+        if (data.nextCursor && data.nextCursor.updatedAt) {
+          since = data.nextCursor.updatedAt;
+          afterId = data.nextCursor.id || '';
+          cursors[kind] = { updatedAt: since, id: afterId };
+        } else if (data.lastCursor && data.lastCursor.updatedAt) {
+          since = data.lastCursor.updatedAt;
+          afterId = data.lastCursor.id || '';
+          cursors[kind] = { updatedAt: since, id: afterId };
+        } else if (items.length > 0) {
+          const last = items[items.length - 1];
+          since = last.updatedAt || since;
+          afterId = `${co}:${kind}:${last.id}`;
+          cursors[kind] = { updatedAt: since, id: afterId };
+        }
+        hasMore = Boolean(data.hasMore);
+      }
+    }
+    return anyChanged;
+  }
+
+  /**
+   * Authoritative database bootstrap for a company workspace.
+   * Uses the server bootstrap/changes endpoints FIRST — never uploads bundled defaults.
+   */
+  async function bootstrapCompanyFromServer(co) {
+    if (!isCloudAuthenticated() || !isCompanyAllowed(co)) return false;
+    if (bootstrapInFlight[co]) return bootstrapInFlight[co];
+
+    bootstrapInFlight[co] = (async () => {
+      try {
+        // Trigger server-side idempotent seed check once via bootstrap metadata (no full dump needed if huge,
+        // wait: bootstrap returns counts + ensures seed ran; pulling via paginated /changes handles >500 records cleanly).
+        await pullRemoteChanges(co, { fullRefresh: true });
+        bootstrappedCompaniesMem.add(co);
+        lastSyncMem = new Date().toISOString();
+        if (!syncConflictsMem.length && countPendingChanges() === 0) {
+          persistState = 'saved';
+          persistErrorMsg = '';
+        }
+        return true;
+      } catch (err) {
+        persistState = navigator.onLine ? 'failed' : 'offline';
+        persistErrorMsg = `Could not load ${co} data: ${err.message}`;
+        throw err;
+      } finally {
+        delete bootstrapInFlight[co];
+        updatePersistBanner();
+      }
+    })();
+    return bootstrapInFlight[co];
+  }
+
+  async function bootstrapAllowedCompanies() {
+    if (!isCloudAuthenticated()) return;
+    const allowedCos = cloudUser?.companies?.length
+      ? COMPANIES.filter((c) => cloudUser.companies.includes(c))
+      : COMPANIES;
+    enforceCompanyScope();
+    // Load active company first so the UI feels instant, then the other allowed workspace.
+    const ordered = [company, ...allowedCos.filter((c) => c !== company)].filter((c) => allowedCos.includes(c));
+    for (const co of ordered) {
+      await bootstrapCompanyFromServer(co);
+    }
+  }
+
+  function openConflictsModal() {
+    if (!syncConflictsMem.length) {
+      toast('No pending sync conflicts.');
+      return;
+    }
+    const summaryText = (rec, kind) => {
+      if (!rec) return '<em>Deleted / unavailable</em>';
+      if (kind === 'products') return `<b>${esc(rec.name || rec.id)}</b> · ₹${esc(rec.rate ?? 0)} / ${esc(rec.unit || 'Nos')} · GST ${esc(rec.gst ?? 0)}%`;
+      if (kind === 'quotes') return `<b>${esc(rec.clientCompany || rec.id)}</b> · ${money(rec.total || 0)} · ${esc(rec.status || '')}`;
+      if (kind === 'clients') return `<b>${esc(rec.companyName || rec.name || rec.id)}</b> · ${esc(rec.phone || rec.email || '')}`;
+      return `<b>${esc(rec.name || 'Company settings')}</b> · ${esc(rec.gstin || '')}`;
+    };
+
+    const mObj = modal({
+      title: `Resolve Sync Conflicts (${syncConflictsMem.length})`,
+      cls: 'mini',
+      body: `<p class="field-hint" style="margin:0 0 12px">These records were changed on another device before your update reached the server. Choose which version to keep for each record.</p>
+        <div id="conflictListBox" style="display:flex;flex-direction:column;gap:10px;max-height:55vh;overflow:auto">
+          ${syncConflictsMem
+            .map(
+              (c, idx) => `<div class="card" style="padding:12px" data-cf-idx="${idx}">
+                <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px">
+                  <strong style="font-size:12.5px">${esc(c.company)} · ${esc(c.kind)} · ${esc(c.id)}</strong>
+                  <span class="chip">${esc(c.reason)}</span>
+                </div>
+                <div class="field-hint" style="margin-bottom:4px">Server (v${esc(c.serverVersion ?? '?')}): ${c.deleted ? '<em>Deleted on server</em>' : summaryText(c.serverRecord, c.kind)}</div>
+                <div class="field-hint" style="margin-bottom:10px">Your edit: ${c.localRecord ? summaryText(c.localRecord, c.kind) : '<em>Delete record</em>'}</div>
+                <div class="actions" style="gap:8px">
+                  <button type="button" class="btn btn-sm" data-cf-server="${idx}">Use server version</button>
+                  <button type="button" class="btn btn-sm btn-primary" data-cf-local="${idx}">${c.localRecord ? 'Keep my version' : 'Delete anyway'}</button>
+                </div>
+              </div>`
+            )
+            .join('')}
+        </div>`,
+      footer: `<button type="button" class="btn" id="closeConflictsBtn">Close</button>`
+    });
+    const m = mObj.el;
+    $('#closeConflictsBtn', m).onclick = mObj.close;
+
+    $$('[data-cf-server]', m).forEach((b) => {
+      b.onclick = () => {
+        const cf = syncConflictsMem[+b.dataset.cfServer];
+        if (!cf) return;
+        clearRecordDirty(cf.company, cf.kind, cf.id);
+        const pMap = loadPendingDeletes();
+        if (Array.isArray(pMap[cf.company])) {
+          pMap[cf.company] = pMap[cf.company].filter((d) => !(d.kind === cf.kind && d.id === cf.id));
+          if (!pMap[cf.company].length) delete pMap[cf.company];
+          savePendingDeletes(pMap);
+        }
+        if (cf.deleted || !cf.serverRecord) {
+          if (Array.isArray(db[cf.kind])) {
+            db[cf.kind] = db[cf.kind].filter((x) => !(x.company === cf.company && x.id === cf.id));
+          }
+        } else {
+          mergeRemoteItem(cf.company, cf.kind, cf.serverRecord);
+        }
+        removeConflict(cf.company, cf.kind, cf.id);
+        mObj.close();
+        render();
+        toast('Applied latest server version');
+        if (syncConflictsMem.length) openConflictsModal();
+      };
+    });
+
+    $$('[data-cf-local]', m).forEach((b) => {
+      b.onclick = async () => {
+        const cf = syncConflictsMem[+b.dataset.cfLocal];
+        if (!cf) return;
+        b.disabled = true;
+        if (!cf.localRecord) {
+          const r = await apiFetch(`/api/${cf.company}/${cf.kind}/${encodeURIComponent(cf.id)}`, { method: 'DELETE' }, 15000);
+          if (!r.ok) {
+            b.disabled = false;
+            toast('Could not force delete record', 'err');
+            return;
+          }
+          if (Array.isArray(db[cf.kind])) {
+            db[cf.kind] = db[cf.kind].filter((x) => !(x.company === cf.company && x.id === cf.id));
+          }
+          removeConflict(cf.company, cf.kind, cf.id);
+        } else {
+          const res = await persistRecord(cf.company, cf.kind, cf.localRecord, { force: true });
+          if (!res.ok) {
+            b.disabled = false;
+            return;
+          }
+        }
+        mObj.close();
+        render();
+        toast('Your version saved to database');
+        if (syncConflictsMem.length) openConflictsModal();
+      };
+    });
+  }
+
   async function probeCloudAuth(skipAutoSync = false) {
-    if (!navigator.onLine) return;
+    if (!navigator.onLine) {
+      appInitializing = false;
+      persistState = cloudUser ? 'offline' : 'signed_out';
+      render();
+      return;
+    }
     try {
       const statusRes = await fetchWithTimeout(`${apiBaseUrl()}/api/auth/status`, { credentials: 'include' }, 5000);
       if (statusRes.ok) {
         cloudAuthStatus = { ...(await statusRes.json()), checked: true };
       }
     } catch {
+      appInitializing = false;
+      persistState = 'offline';
+      render();
       return;
     }
     try {
@@ -4845,20 +5680,32 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       if (meRes.ok) {
         const data = await meRes.json();
         cloudUser = data.authType === 'api-token' ? null : data.user || null;
-        applyAuthenticatedUserIsolation(cloudUser);
-        if (!skipAutoSync && isCloudAuthenticated()) {
-          await cloudSync(null, true);
+        if (cloudUser) {
+          applyAuthenticatedUserIsolation(cloudUser);
+          if (!skipAutoSync) {
+            // DATABASE-FIRST: fetch authoritative records from DB before rendering or syncing.
+            await bootstrapAllowedCompanies().catch((err) => {
+              toast(`Could not load latest records: ${err.message}`, 'err', 4500);
+            });
+          }
+        } else {
+          persistState = 'signed_out';
         }
       } else {
         cloudUser = null;
+        persistState = 'signed_out';
       }
     } catch {
       cloudUser = null;
+      persistState = 'signed_out';
+    } finally {
+      appInitializing = false;
+      render();
     }
-    if (page === 'settings') renderPage();
   }
 
   function openAuthModal(initialMode = 'login') {
+    if (window.quoteDeskMobile) return location.replace('/');
     let mode = initialMode === 'setup' && cloudAuthStatus.setupRequired ? 'setup' : 'login';
     const mObj = modal({
       title: mode === 'setup' ? 'Create Workspace Owner Account' : 'Sign In to QuoteDesk Cloud',
@@ -4921,11 +5768,20 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           cloudUser = data.user || null;
           cloudAuthStatus.setupRequired = false;
           cloudAuthStatus.hasUsers = true;
+          wipeLocalBusinessData(false);
           applyAuthenticatedUserIsolation(cloudUser);
           setTimeout(async () => {
             mObj.close();
-            await cloudSync(null, true);
+            appInitializing = true;
             render();
+            try {
+              await bootstrapAllowedCompanies();
+            } catch (err) {
+              toast(`Loaded with error: ${err.message}`, 'err', 4500);
+            } finally {
+              appInitializing = false;
+              render();
+            }
             toast(mode === 'setup' ? 'Owner account created & signed in!' : `Welcome back, ${cloudUser?.name || 'user'}!`);
           }, 80);
           return true;
@@ -4946,7 +5802,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       cls: 'mini',
       body: `<div class="form-grid">
         <div class="field span-2"><label>Current password <span class="req">*</span></label><input id="cpCurrent" type="password" autocomplete="current-password"></div>
-        <div class="field span-2"><label>New password <span class="req">*</span></label><input id="cpNew" type="password" placeholder="Min 10 chars (mix letters & digits/symbols)" autocomplete="new-password"></div>
+        <div class="field span-2"><label>New password <span class="req">*</span></label><input id="cpNew" type="password" placeholder="${window.quoteDeskMobile ? 'At least 15 characters' : 'Min 10 chars (mix letters & digits/symbols)'}" autocomplete="new-password"></div>
         <div class="field span-2"><label>Confirm new password <span class="req">*</span></label><input id="cpConfirm" type="password" autocomplete="new-password"></div>
       </div>
       <div id="cpError" class="field-err" style="display:none;margin-top:10px"></div>`,
@@ -4975,7 +5831,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ currentPassword, newPassword })
-          });
+          }, 12000, false);
           const data = await r.json().catch(() => ({}));
           if (!r.ok) {
             showErr(data.error || `Failed (${r.status})`);
@@ -5106,6 +5962,35 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       );
   }
 
+  /**
+   * Splits an array of records into safe upload batches respecting both record count
+   * and payload byte budget so sync works reliably beyond 500+ records.
+   */
+  function chunkRecordsForSync(items, maxItems = 25, maxBytes = 900 * 1024) {
+    const batches = [];
+    let current = [];
+    let bytes = 0;
+    for (const item of items) {
+      const est = JSON.stringify(item).length;
+      if (current.length > 0 && (current.length >= maxItems || bytes + est > maxBytes)) {
+        batches.push(current);
+        current = [];
+        bytes = 0;
+      }
+      current.push(item);
+      bytes += est;
+    }
+    if (current.length > 0) batches.push(current);
+    return batches;
+  }
+
+  /**
+   * Incremental, batched, conflict-aware synchronization.
+   * - Never uploads untouched collections or bundled defaults.
+   * - Sends ONLY dirty records & pending deletes in size-bounded batches.
+   * - Uses atomic server-side version checks and preserves conflicts for resolution.
+   * - Pulls remote changes via paginated cursor requests.
+   */
   async function cloudSync(btn, silent = false) {
     if (syncInProgress) return;
     if (!isCloudAuthenticated()) {
@@ -5115,117 +6000,224 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       }
       return;
     }
+    if (!navigator.onLine) {
+      persistState = 'offline';
+      updatePersistBanner();
+      if (!silent) toast('Offline — reconnect to synchronize.', 'warn');
+      return;
+    }
     syncInProgress = true;
     const doSync = async () => {
-      const badge = $('#syncBadge');
-      if (badge) {
-        badge.className = 'sync-status';
-        badge.textContent = 'Syncing…';
-      }
+      persistState = 'saving';
+      persistErrorMsg = '';
+      updatePersistBanner();
+
       const allowedCos = cloudUser?.companies?.length
         ? COMPANIES.filter((c) => cloudUser.companies.includes(c))
         : COMPANIES;
       let totalConflicts = 0;
+      let totalApplied = 0;
+      let totalDeleted = 0;
+      let anyRemoteChanged = false;
 
       try {
         const pendingMap = loadPendingDeletes();
+
         for (const co of allowedCos) {
+          // Ensure initial DB bootstrap happens BEFORE pushing anything.
+          if (!bootstrappedCompaniesMem.has(co)) {
+            await bootstrapCompanyFromServer(co);
+            anyRemoteChanged = true;
+          }
+
           const canWriteSettings = !cloudUser || ['owner', 'admin'].includes(cloudUser.role);
-          const payload = {
-            changes: {
-              quotes: db.quotes.filter((x) => x.company === co).map((q) => ({ ...q, baseVersion: q._version })),
-              clients: db.clients.filter((x) => x.company === co).map((c) => ({ ...c, baseVersion: c._version })),
-              products: db.products.filter((x) => x.company === co).map((p) => ({ ...p, baseVersion: p._version })),
-              settings: canWriteSettings
-                ? [{ id: 'company-settings', ...db.companies[co], baseVersion: db.companies[co]?._version }]
-                : []
-            },
-            deletes: Array.isArray(pendingMap[co]) ? pendingMap[co] : []
-          };
+          const isReadOnly = cloudUser?.role === 'viewer';
+          const bucket = ensureDirtyBucket(co);
 
-          const r = await apiFetch(
-            `/api/${co}/sync`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            },
-            20000
-          );
-          const result = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            throw Error(result.error || `Sync failed (${r.status})`);
-          }
+          if (!isReadOnly) {
+            // 1. Push dirty upserts in safe, size-bounded batches per kind.
+            for (const kind of ['settings', 'products', 'clients', 'quotes']) {
+              if (kind === 'settings' && !canWriteSettings) continue;
+              const dirtyItems = [];
+              const revMap = new Map();
 
-          // Clear confirmed deletes for this company only after server ACID commit succeeds.
-          if (pendingMap[co]) {
-            delete pendingMap[co];
-            savePendingDeletes(pendingMap);
-          }
-
-          if (Array.isArray(result.conflicts)) {
-            totalConflicts += result.conflicts.length;
-          }
-
-          const remoteRecords = result.records || {};
-          for (const kind of ['quotes', 'clients', 'products', 'settings']) {
-            const list = Array.isArray(remoteRecords[kind]) ? remoteRecords[kind] : [];
-            for (const item of list) {
-              const ver = Number(item.version) || 1;
-              if (kind === 'quotes') {
-                if (item.deletedAt) {
-                  db.quotes = db.quotes.filter((x) => !(x.id === item.id && x.company === co));
-                  continue;
+              if (kind === 'settings') {
+                if (bucket.settings) {
+                  const sObj = db.companies[co];
+                  revMap.set('company-settings', sObj?._localRev || 0);
+                  const copy = { ...sObj, id: 'company-settings', company: co };
+                  delete copy._localRev;
+                  delete copy._version;
+                  if (Number.isFinite(Number(sObj?._version))) copy.baseVersion = Number(sObj._version);
+                  dirtyItems.push(copy);
                 }
-                const i = db.quotes.findIndex((x) => x.id === item.id && x.company === co);
-                const merged = { ...item, company: co, _version: ver };
-                if (i < 0) db.quotes.push(merged);
-                else if (ver >= (Number(db.quotes[i]._version) || 0)) db.quotes[i] = merged;
-              } else if (kind === 'clients' || kind === 'products') {
-                const keyName = kind;
-                if (item.deletedAt) {
-                  db[keyName] = db[keyName].filter((x) => !(x.id === item.id && x.company === co));
-                  continue;
+              } else {
+                const dirtyIds = [...bucket[kind]];
+                for (const id of dirtyIds) {
+                  const rec = db[kind].find((x) => x.company === co && x.id === id);
+                  if (!rec) {
+                    bucket[kind].delete(id);
+                    continue;
+                  }
+                  revMap.set(id, rec._localRev || 0);
+                  const copy = { ...rec, company: co };
+                  delete copy._localRev;
+                  delete copy._version;
+                  if (Number.isFinite(Number(rec._version))) copy.baseVersion = Number(rec._version);
+                  dirtyItems.push(copy);
                 }
-                const i = db[keyName].findIndex((x) => x.id === item.id && x.company === co);
-                const merged = { ...item, company: co, _version: ver };
-                if (i < 0) db[keyName].push(merged);
-                else if (ver >= (Number(db[keyName][i]._version) || 0)) db[keyName][i] = merged;
-              } else if (kind === 'settings' && item.id === 'company-settings' && !item.deletedAt) {
-                const { id: _id, updatedAt: _u, version: _v, company: _c, ...rest } = item;
-                db.companies[co] = { ...db.companies[co], ...rest, _version: ver };
-                ensureCompanyBanks(db.companies[co]);
+              }
+
+              const batches = chunkRecordsForSync(dirtyItems, 25, 900 * 1024);
+              for (const batch of batches) {
+                const r = await apiFetch(
+                  `/api/${co}/sync`,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      changes: { [kind]: batch },
+                      deletes: [],
+                      returnRecords: false
+                    })
+                  },
+                  30000
+                );
+                const result = await r.json().catch(() => ({}));
+                if (!r.ok) throw Error(result.error || `Sync failed (${r.status})`);
+
+                const appliedList = Array.isArray(result.applied?.[kind]) ? result.applied[kind] : [];
+                for (const app of appliedList) {
+                  totalApplied += 1;
+                  const sentRev = revMap.get(app.id);
+                  if (kind === 'settings') {
+                    if (app.record && (db.companies[co]?._localRev || 0) <= (sentRev ?? 0)) {
+                      const { id: _id, updatedAt: _u, version: _v, company: _c, ...rest } = app.record;
+                      db.companies[co] = { ...db.companies[co], ...rest, _version: app.version, updatedAt: app.updatedAt };
+                      ensureCompanyBanks(db.companies[co]);
+                    } else {
+                      db.companies[co]._version = app.version;
+                    }
+                    clearRecordDirty(co, 'settings', 'company-settings', sentRev);
+                  } else {
+                    const ix = db[kind].findIndex((x) => x.company === co && x.id === app.id);
+                    if (ix >= 0) {
+                      if (app.record && (db[kind][ix]._localRev || 0) <= (sentRev ?? 0)) {
+                        db[kind][ix] = { ...app.record, id: app.id, company: co, _version: app.version, updatedAt: app.updatedAt };
+                      } else {
+                        db[kind][ix]._version = app.version;
+                      }
+                    }
+                    clearRecordDirty(co, kind, app.id, sentRev);
+                  }
+                  removeConflict(co, kind, app.id);
+                }
+
+                if (Array.isArray(result.conflicts)) {
+                  for (const cf of result.conflicts) {
+                    totalConflicts += 1;
+                    const localObj =
+                      cf.kind === 'settings'
+                        ? db.companies[co]
+                        : db[cf.kind]?.find((x) => x.company === co && x.id === cf.id) || null;
+                    recordConflict({
+                      company: co,
+                      kind: cf.kind,
+                      id: cf.id,
+                      reason: cf.reason || 'version_conflict',
+                      serverVersion: cf.serverVersion,
+                      deleted: Boolean(cf.deleted),
+                      serverRecord: cf.serverRecord || null,
+                      localRecord: localObj ? JSON.parse(JSON.stringify(localObj)) : null
+                    });
+                  }
+                }
+              }
+            }
+
+            // 2. Push pending deletes in safe batches.
+            const delList = Array.isArray(pendingMap[co]) ? [...pendingMap[co]] : [];
+            const delBatches = chunkRecordsForSync(delList, 100, 200 * 1024);
+            for (const delBatch of delBatches) {
+              const r = await apiFetch(
+                `/api/${co}/sync`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    changes: {},
+                    deletes: delBatch,
+                    returnRecords: false
+                  })
+                },
+                20000
+              );
+              const result = await r.json().catch(() => ({}));
+              if (!r.ok) throw Error(result.error || `Delete sync failed (${r.status})`);
+
+              const confirmedIds = new Set(
+                (Array.isArray(result.deleted) ? result.deleted : []).map((d) => `${d.kind}:${d.id}`)
+              );
+              const conflictedIds = new Set(
+                (Array.isArray(result.conflicts) ? result.conflicts : []).map((c) => `${c.kind}:${c.id}`)
+              );
+              totalDeleted += confirmedIds.size;
+
+              if (Array.isArray(pendingMap[co])) {
+                pendingMap[co] = pendingMap[co].filter((d) => !confirmedIds.has(`${d.kind}:${d.id}`) && !conflictedIds.has(`${d.kind}:${d.id}`));
+                if (!pendingMap[co].length) delete pendingMap[co];
+                savePendingDeletes(pendingMap);
+              }
+              if (Array.isArray(result.conflicts)) {
+                for (const cf of result.conflicts) {
+                  totalConflicts += 1;
+                  recordConflict({
+                    company: co,
+                    kind: cf.kind,
+                    id: cf.id,
+                    reason: cf.reason || 'delete_version_conflict',
+                    serverVersion: cf.serverVersion,
+                    deleted: Boolean(cf.deleted),
+                    serverRecord: cf.serverRecord || null,
+                    localRecord: null
+                  });
+                }
               }
             }
           }
+
+          // 3. Pull incremental remote changes using paginated cursor requests.
+          const changed = await pullRemoteChanges(co, { fullRefresh: false });
+          if (changed) anyRemoteChanged = true;
         }
 
         const nowIso = new Date().toISOString();
         lastSyncMem = nowIso;
-        if (badge) {
-          badge.className = 'sync-status ok';
-          badge.textContent = cloudUser ? `${cloudUser.email} (${cloudUser.role})` : 'Synced ' + relTime(nowIso);
+        persistState = syncConflictsMem.length > 0 ? 'conflict' : countPendingChanges() > 0 ? 'failed' : 'saved';
+        persistErrorMsg = '';
+        if (anyRemoteChanged || !silent || totalApplied > 0 || totalDeleted > 0) {
+          refreshShellDataOnly();
         }
-        refreshShellDataOnly();
+        updatePersistBanner();
         if (!silent) {
-          if (totalConflicts > 0) {
-            toast(`Sync complete with ${totalConflicts} conflict(s) preserved from server`, 'warn', 4500);
+          if (totalConflicts > 0 || syncConflictsMem.length > 0) {
+            toast(`Sync finished with ${syncConflictsMem.length} conflict(s) preserved for review`, 'warn', 4500);
           } else {
             toast('Cloud sync completed');
           }
         }
         return true;
       } catch (err) {
-        if (badge) {
-          badge.className = 'sync-status err';
-          badge.textContent = 'Sync failed';
-        }
+        persistState = navigator.onLine ? 'failed' : 'offline';
+        persistErrorMsg = err.name === 'AbortError' ? 'Sync timed out — check connection and retry' : `Sync failed: ${err.message}`;
+        updatePersistBanner();
         if (!silent) {
           toast(`Cloud sync failed: ${err.name === 'AbortError' ? 'Request timed out' : err.message}`, 'err', 4500);
         }
         return false;
       } finally {
         syncInProgress = false;
+        updatePersistBanner();
       }
     };
     if (btn) await runButtonState(btn, doSync, 'Synced!', 700);
@@ -5307,6 +6299,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       runButtonState(
         e.currentTarget,
         async () => {
+          const prevBanks = JSON.parse(JSON.stringify(banks));
           const isDef = $('#bkDefault', m).checked || !banks.length;
           if (isDef) for (const b of banks) b.isDefault = false;
           const payload = {
@@ -5321,7 +6314,13 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
           if (existing) Object.assign(existing, payload);
           else banks.push(payload);
           syncLegacyBankFields(c);
-          if (!save()) return false;
+          const res = await persistRecord(company, 'settings', { ...c, id: 'company-settings' });
+          if (!res.ok) {
+            c.banks = prevBanks;
+            syncLegacyBankFields(c);
+            if (res.reason === 'signed_out') openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+            return false;
+          }
           setTimeout(() => {
             mObj.close();
             renderPage();
@@ -5336,7 +6335,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   }
 
   function mapCsvProducts(rows) {
-    if (!rows.length) return { items: [], skipped: 0 };
+    if (!rows.length) return { items: [], skipped: 0, columnsPresent: {} };
     const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
     const idxOf = (...aliases) => headers.findIndex((h) => aliases.includes(h));
     const iName = idxOf('name', 'item', 'itemname', 'product', 'productname', 'parameter', 'title');
@@ -5344,63 +6343,255 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const iUnit = idxOf('unit', 'uom');
     const iRate = idxOf('defaultrate', 'rate', 'price', 'amount', 'unitprice', 'cost', 'mrp');
     const iGst = idxOf('gst', 'gstpercent', 'gstpct', 'gstpercentage', 'tax', 'taxrate', 'taxpercent');
-    const iCode = idxOf('code', 'sku', 'itemcode');
-    const iHsn = idxOf('hsn', 'sac', 'hsncode', 'hsnsac');
-    const hasHeader = iName >= 0 || iRate >= 0 || iDesc >= 0;
+    const iCode = idxOf('code', 'sku', 'itemcode', 'productcode');
+    const iHsn = idxOf('hsn', 'sac', 'hsncode', 'hsnsac', 'hsnsaccode');
+    const iSizeWeight = idxOf('sizeweight', 'sizeandweight', 'size', 'weight', 'specsize');
+    const iHeight = idxOf('height', 'plantheight');
+    const iBagSize = idxOf('bagsize', 'bag', 'potsize');
+    const iCategory = idxOf('category', 'group');
+    const iItemType = idxOf('itemtype', 'type', 'classification');
+    const iImage = idxOf('image', 'imageurl', 'thumbnail', 'photo');
+
+    const hasHeader =
+      iName >= 0 || iCode >= 0 || iRate >= 0 || iDesc >= 0 || iGst >= 0 || iUnit >= 0 || iHsn >= 0;
     const dataRows = hasHeader ? rows.slice(1) : rows;
+    const columnsPresent = hasHeader
+      ? {
+          name: iName >= 0,
+          description: iDesc >= 0,
+          unit: iUnit >= 0,
+          rate: iRate >= 0,
+          gst: iGst >= 0,
+          code: iCode >= 0,
+          hsn: iHsn >= 0,
+          sizeWeight: iSizeWeight >= 0,
+          height: iHeight >= 0,
+          bagSize: iBagSize >= 0,
+          category: iCategory >= 0,
+          itemType: iItemType >= 0,
+          image: iImage >= 0
+        }
+      : { name: true, description: true, gst: true, rate: true, unit: true };
+
+    const getCell = (r, idx) => (idx >= 0 && idx < r.length ? String(r[idx] ?? '').trim() : '');
     const items = [];
     let skipped = 0;
+
     for (const r of dataRows) {
-      const name = String(hasHeader ? (iName >= 0 ? r[iName] || '' : '') : r[0] || '').trim();
-      if (!name) { skipped++; continue; }
-      const rawDesc = hasHeader ? (iDesc >= 0 ? r[iDesc] || '' : '') : r[1] || '';
-      const rawGst = hasHeader ? (iGst >= 0 ? r[iGst] : '') : (r[2] ?? '');
-      const rawRate = hasHeader ? (iRate >= 0 ? r[iRate] : 0) : (r[3] ?? 0);
-      const gstClean = String(rawGst ?? '').replace(/[^0-9.-]/g, '').trim();
-      const rateClean = String(rawRate ?? '').replace(/[^0-9.-]/g, '').trim();
-      items.push({
-        name,
-        description: String(rawDesc).trim(),
-        unit: String(hasHeader ? (iUnit >= 0 ? r[iUnit] || 'Nos' : 'Nos') : r[4] || 'Nos').trim() || 'Nos',
-        rate: rateClean === '' ? 0 : safeNum(rateClean),
-        gst: gstClean === '' ? 0 : safeNum(gstClean, 0, 100),
-        code: String(hasHeader ? (iCode >= 0 ? r[iCode] || '' : '') : '').trim(),
-        hsn: String(hasHeader ? (iHsn >= 0 ? r[iHsn] || '' : '') : '').trim()
-      });
+      if (hasHeader) {
+        const nameVal = getCell(r, iName);
+        const codeVal = getCell(r, iCode);
+        if (!nameVal && !codeVal) {
+          skipped += 1;
+          continue;
+        }
+        const entry = { provided: {} };
+        if (iCode >= 0 && codeVal !== '') { entry.code = codeVal; entry.provided.code = true; }
+        if (iName >= 0 && nameVal !== '') { entry.name = nameVal; entry.provided.name = true; }
+        if (iDesc >= 0) { const v = getCell(r, iDesc); if (v !== '') { entry.description = v; entry.provided.description = true; } }
+        if (iUnit >= 0) { const v = getCell(r, iUnit); if (v !== '') { entry.unit = v; entry.provided.unit = true; } }
+        if (iHsn >= 0) { const v = getCell(r, iHsn); if (v !== '') { entry.hsn = v; entry.provided.hsn = true; } }
+        if (iSizeWeight >= 0) { const v = getCell(r, iSizeWeight); if (v !== '') { entry.sizeWeight = v; entry.provided.sizeWeight = true; } }
+        if (iHeight >= 0) { const v = getCell(r, iHeight); if (v !== '') { entry.height = v; entry.provided.height = true; } }
+        if (iBagSize >= 0) { const v = getCell(r, iBagSize); if (v !== '') { entry.bagSize = v; entry.provided.bagSize = true; } }
+        if (iCategory >= 0) { const v = getCell(r, iCategory); if (v !== '') { entry.category = v; entry.provided.category = true; } }
+        if (iImage >= 0) { const v = getCell(r, iImage); if (v !== '') { entry.image = v; entry.provided.image = true; } }
+        if (iItemType >= 0) {
+          const v = getCell(r, iItemType).toLowerCase();
+          if (v === 'other' || v === 'plant') { entry.itemType = v; entry.provided.itemType = true; }
+        }
+        if (iRate >= 0) {
+          const rawRate = getCell(r, iRate).replace(/[^0-9.-]/g, '');
+          if (rawRate !== '' && Number.isFinite(Number(rawRate))) {
+            entry.rate = safeNum(rawRate);
+            entry.provided.rate = true;
+          }
+        }
+        if (iGst >= 0) {
+          const rawGst = getCell(r, iGst).replace(/[^0-9.-]/g, '');
+          if (rawGst !== '' && Number.isFinite(Number(rawGst))) {
+            entry.gst = safeNum(rawGst, 0, 100);
+            entry.provided.gst = true;
+          }
+        }
+        items.push(entry);
+      } else {
+        const name = String(r[0] || '').trim();
+        if (!name) { skipped += 1; continue; }
+        const entry = { name, provided: { name: true } };
+        const rawDesc = String(r[1] ?? '').trim();
+        const rawGst = String(r[2] ?? '').replace(/[^0-9.-]/g, '').trim();
+        const rawRate = String(r[3] ?? '').replace(/[^0-9.-]/g, '').trim();
+        const rawUnit = String(r[4] ?? '').trim();
+        if (rawDesc !== '') { entry.description = rawDesc; entry.provided.description = true; }
+        if (rawGst !== '' && Number.isFinite(Number(rawGst))) { entry.gst = safeNum(rawGst, 0, 100); entry.provided.gst = true; }
+        if (rawRate !== '' && Number.isFinite(Number(rawRate))) { entry.rate = safeNum(rawRate); entry.provided.rate = true; }
+        if (rawUnit !== '') { entry.unit = rawUnit; entry.provided.unit = true; }
+        items.push(entry);
+      }
     }
-    return { items, skipped };
+    return { items, skipped, columnsPresent };
+  }
+
+  /**
+   * Builds a non-destructive CSV import plan for the active company.
+   * Matches existing products by unique product code first, then by exact name.
+   * Only explicitly provided non-empty fields are patched; all missing columns are preserved.
+   */
+  function buildCsvImportPlan(parsedItems, co, merge = true) {
+    const existingByCode = new Map();
+    const existingByName = new Map();
+    for (const p of db.products) {
+      if (p.company !== co) continue;
+      const codeKey = String(p.code || '').trim().toUpperCase();
+      const nameKey = String(p.name || '').trim().toLowerCase();
+      if (codeKey && !existingByCode.has(codeKey)) existingByCode.set(codeKey, p);
+      if (nameKey && !existingByName.has(nameKey)) existingByName.set(nameKey, p);
+    }
+
+    const plan = [];
+    const seenNewCodes = new Set();
+    const seenNewNames = new Set();
+    const PATCH_FIELDS = ['name', 'code', 'description', 'unit', 'rate', 'gst', 'hsn', 'sizeWeight', 'height', 'bagSize', 'category', 'itemType', 'image'];
+
+    for (const it of parsedItems) {
+      const codeKey = it.provided.code ? String(it.code).trim().toUpperCase() : '';
+      const nameKey = it.provided.name ? String(it.name).trim().toLowerCase() : '';
+
+      let target = null;
+      let matchBy = '';
+      if (merge && codeKey && existingByCode.has(codeKey)) {
+        target = existingByCode.get(codeKey);
+        matchBy = 'code';
+      } else if (merge && nameKey && existingByName.has(nameKey)) {
+        target = existingByName.get(nameKey);
+        matchBy = 'name';
+      }
+
+      if (target) {
+        const changes = [];
+        const patch = {};
+        for (const f of PATCH_FIELDS) {
+          if (!it.provided[f]) continue;
+          const prevVal = target[f];
+          const nextVal = it[f];
+          if (prevVal !== nextVal) {
+            patch[f] = nextVal;
+            changes.push({ field: f, from: prevVal, to: nextVal });
+          }
+        }
+        plan.push({
+          action: changes.length ? 'update' : 'unchanged',
+          matchBy,
+          target,
+          patch,
+          changes
+        });
+      } else {
+        if (!it.provided.name) {
+          plan.push({ action: 'skip', reason: codeKey ? `Code ${codeKey} not found (no name column to create)` : 'Missing name' });
+          continue;
+        }
+        if ((codeKey && seenNewCodes.has(codeKey)) || (nameKey && seenNewNames.has(nameKey))) {
+          plan.push({ action: 'skip', reason: `Duplicate row in CSV (${it.code || it.name})` });
+          continue;
+        }
+        if (codeKey) seenNewCodes.add(codeKey);
+        if (nameKey) seenNewNames.add(nameKey);
+
+        const newItem = {
+          id: uid(),
+          company: co,
+          itemType: it.provided.itemType ? it.itemType : (co === 'green-gallery' && page === 'others' ? 'other' : 'plant'),
+          category: it.provided.category ? it.category : '',
+          name: it.name,
+          code: it.provided.code ? it.code : '',
+          hsn: it.provided.hsn ? it.hsn : '',
+          unit: it.provided.unit ? it.unit : 'Nos',
+          rate: it.provided.rate ? it.rate : 0,
+          gst: it.provided.gst ? it.gst : 0,
+          sizeWeight: it.provided.sizeWeight ? it.sizeWeight : '',
+          height: it.provided.height ? it.height : '',
+          bagSize: it.provided.bagSize ? it.bagSize : '',
+          description: it.provided.description ? it.description : '',
+          image: co === 'alliance' && it.provided.image ? it.image : ''
+        };
+        plan.push({ action: 'create', matchBy: 'new', newItem, changes: [] });
+      }
+    }
+    return plan;
   }
 
   function importItemsCsvModal() {
     let parsed = [];
+    let currentPlan = [];
     const mObj = modal({
       title: `Import Catalogue CSV (${companyData().name})`,
       cls: 'mini',
-      body: `<p class="field-hint" style="margin:0 0 12px">Minimum columns: <strong>product name, description, gst (optional), default rate</strong>. Optional: unit, code, hsn.</p>
+      body: `<p class="field-hint" style="margin:0 0 12px">Match by <strong>code</strong> (preferred) or <strong>name</strong>. Only columns present with non-empty values are updated; all other fields are preserved.</p>
         <label class="csv-drop" id="csvDropZone" for="csvItemsFile">
           ${ic('upload', 'ic-lg')}
           <strong style="font-size:13.5px;color:var(--ink)">Choose CSV file or drop it here</strong>
-          <span class="field-hint">Max 2 MB · UTF-8 CSV</span>
+          <span class="field-hint">Max 2 MB · UTF-8 CSV · e.g. code, rate</span>
         </label>
         <input id="csvItemsFile" type="file" accept=".csv,text/csv" class="hide">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;flex-wrap:wrap">
           <label class="switch">
             <input type="checkbox" id="csvMergeToggle" checked>
             <span class="switch-track"></span>
-            <span>Update existing items with same name</span>
+            <span>Update existing items (match code / name)</span>
           </label>
           <button type="button" class="btn btn-sm btn-ghost" id="dlSampleCsv">${ic('download', 'ic-sm')}Sample CSV</button>
         </div>
         <div id="csvPreviewBox"></div>`,
       footer: `<button type="button" class="btn" id="cancelCsv">Cancel</button>
-               <button type="button" class="btn btn-primary" id="confirmCsvImport" disabled>${btnInner('Import items', 'check')}</button>`
+               <button type="button" class="btn btn-primary" id="confirmCsvImport" disabled>${btnInner('Apply import', 'check')}</button>`
     });
     const m = mObj.el;
     const fileInp = $('#csvItemsFile', m);
     const dropZone = $('#csvDropZone', m);
     const prevBox = $('#csvPreviewBox', m);
     const importBtn = $('#confirmCsvImport', m);
+    const mergeToggle = $('#csvMergeToggle', m);
 
+    const renderPreview = (skippedBlank = 0) => {
+      if (!parsed.length) {
+        currentPlan = [];
+        prevBox.innerHTML = `<div class="field-err" style="margin-top:10px">${ic('alert', 'ic-sm')}No valid item rows found in this CSV.</div>`;
+        importBtn.disabled = true;
+        return;
+      }
+      currentPlan = buildCsvImportPlan(parsed, company, mergeToggle.checked);
+      const updates = currentPlan.filter((x) => x.action === 'update');
+      const creates = currentPlan.filter((x) => x.action === 'create');
+      const unchanged = currentPlan.filter((x) => x.action === 'unchanged');
+      const skipped = currentPlan.filter((x) => x.action === 'skip');
+      const actionable = updates.length + creates.length;
+
+      prevBox.innerHTML = `<div class="field-hint" style="margin-top:12px">
+          <strong>${updates.length}</strong> to update · <strong>${creates.length}</strong> new · <strong>${unchanged.length}</strong> unchanged${skipped.length + skippedBlank ? ` · <strong>${skipped.length + skippedBlank}</strong> skipped` : ''}.
+        </div>
+        <div class="csv-preview-wrap"><table><thead><tr><th>Action</th><th>Item / Code</th><th>Changes</th></tr></thead><tbody>
+          ${currentPlan.slice(0, 30).map((row) => {
+            if (row.action === 'update') {
+              const diffTxt = row.changes
+                .map((ch) => `${esc(ch.field)}: ${ch.field === 'rate' ? money(ch.from) + ' → ' + money(ch.to) : esc(ch.from ?? '—') + ' → ' + esc(ch.to)}`)
+                .join(', ');
+              return `<tr><td><span class="chip brand">Update (${esc(row.matchBy)})</span></td><td><b>${esc(row.target.name)}</b>${row.target.code ? `<div class="field-hint">${esc(row.target.code)}</div>` : ''}</td><td style="font-size:11.5px">${diffTxt}</td></tr>`;
+            }
+            if (row.action === 'create') {
+              return `<tr><td><span class="chip">New</span></td><td><b>${esc(row.newItem.name)}</b>${row.newItem.code ? `<div class="field-hint">${esc(row.newItem.code)}</div>` : ''}</td><td style="font-size:11.5px">${money(row.newItem.rate)} · ${row.newItem.gst}% GST</td></tr>`;
+            }
+            if (row.action === 'unchanged') {
+              return `<tr><td><span class="chip">Unchanged</span></td><td>${esc(row.target.name)}</td><td class="field-hint">No field changed</td></tr>`;
+            }
+            return `<tr><td><span class="chip">Skip</span></td><td colspan="2" class="field-hint">${esc(row.reason || 'Skipped')}</td></tr>`;
+          }).join('')}
+        </tbody></table></div>`;
+      importBtn.disabled = actionable === 0;
+    };
+
+    let lastSkippedBlank = 0;
     const handleFile = (file) => {
       if (!file) return;
       if (file.size > 2 * 1024 * 1024) {
@@ -5411,66 +6602,62 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       reader.onload = () => {
         const res = mapCsvProducts(parseCsvRows(reader.result));
         parsed = res.items;
-        if (!parsed.length) {
-          prevBox.innerHTML = `<div class="field-err" style="margin-top:10px">${ic('alert', 'ic-sm')}No valid item rows found in this CSV.</div>`;
-          importBtn.disabled = true;
-          return;
-        }
-        prevBox.innerHTML = `<div class="field-hint" style="margin-top:12px">Found <strong>${parsed.length}</strong> ready item(s)${res.skipped ? ` (${res.skipped} blank row skipped)` : ''}. Preview:</div>
-          <div class="csv-preview-wrap"><table><thead><tr><th>Name</th><th>Unit</th><th>Rate</th><th>GST</th></tr></thead><tbody>
-            ${parsed.slice(0, 20).map((it) => `<tr><td><b>${esc(it.name)}</b></td><td>${esc(it.unit)}</td><td class="tnum">${money(it.rate)}</td><td class="tnum">${it.gst}%</td></tr>`).join('')}
-          </tbody></table></div>`;
-        importBtn.disabled = false;
+        lastSkippedBlank = res.skipped;
+        renderPreview(lastSkippedBlank);
       };
       reader.readAsText(file);
     };
 
+    mergeToggle.onchange = () => { if (parsed.length) renderPreview(lastSkippedBlank); };
     fileInp.onchange = (e) => { handleFile(e.target.files?.[0]); e.target.value = ''; };
     dropZone.ondragover = (e) => { e.preventDefault(); dropZone.classList.add('drag'); };
     dropZone.ondragleave = () => dropZone.classList.remove('drag');
     dropZone.ondrop = (e) => { e.preventDefault(); dropZone.classList.remove('drag'); handleFile(e.dataTransfer?.files?.[0]); };
     $('#dlSampleCsv', m).onclick = () => {
-      const sample = 'product name,description,gst,default rate\n"Acoustic Wall Panel","600x600mm fabric finish",18,450\n"LED Linear Light 40W","1200mm recessed profile",18,1200\n"Site Consultation","On-site layout visit",,2500\n';
+      const sample = 'code,rate\n"ALL-CUPLOCK-V30",85\n';
       const url = URL.createObjectURL(new Blob([sample], { type: 'text/csv;charset=utf-8;' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'quotedesk-items-sample.csv';
+      a.download = 'quotedesk-rate-update-sample.csv';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     $('#cancelCsv', m).onclick = mObj.close;
     importBtn.onclick = () => {
-      if (!parsed.length) return;
-      const merge = $('#csvMergeToggle', m).checked;
+      const actionable = currentPlan.filter((x) => x.action === 'update' || x.action === 'create');
+      if (!actionable.length) return;
+      if (!isCloudAuthenticated()) {
+        toast('Sign in before importing CSV changes to the database.', 'warn', 4000);
+        openAuthModal(cloudAuthStatus.setupRequired ? 'setup' : 'login');
+        return;
+      }
       runButtonState(
         importBtn,
         async () => {
           let added = 0;
           let updated = 0;
-          for (const it of parsed) {
-            const existing = merge
-              ? db.products.find((p) => p.company === company && p.name.trim().toLowerCase() === it.name.toLowerCase())
-              : null;
-            if (existing) {
-              Object.assign(existing, {
-                description: it.description || existing.description,
-                unit: it.unit || existing.unit,
-                rate: it.rate,
-                gst: it.gst,
-                code: it.code || existing.code,
-                hsn: it.hsn || existing.hsn
-              });
-              updated++;
-            } else {
-              db.products.push({ id: uid(), company, ...it, image: '' });
-              added++;
+          for (const row of actionable) {
+            if (row.action === 'update') {
+              Object.assign(row.target, row.patch);
+              markRecordDirty(company, 'products', row.target.id, row.target);
+              updated += 1;
+            } else if (row.action === 'create') {
+              db.products.push(row.newItem);
+              markRecordDirty(company, 'products', row.newItem.id, row.newItem);
+              added += 1;
             }
           }
-          if (!save()) return false;
+          const ok = await new Promise((resolve) => {
+            cloudSync(null, true).then((r) => resolve(r !== false)).catch(() => resolve(false));
+          });
+          if (!ok || countPendingChanges() > 0) {
+            toast('Some CSV items could not be saved to the database. Check the retry banner.', 'err', 5000);
+            return false;
+          }
           setTimeout(() => {
             mObj.close();
             render();
-            toast(`Imported ${added} new${updated ? `, updated ${updated}` : ''} items`);
+            toast(`Saved ${added} new${updated ? `, updated ${updated}` : ''} item(s)`);
           }, 90);
           return true;
         },
@@ -5792,6 +6979,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
   });
 
   document.addEventListener('keydown', (e) => {
+    if (window.quoteDeskMobile && !cloudUser) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCommandPalette();
@@ -5830,18 +7018,31 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
   window.addEventListener('online', () => {
     updateNetStatus();
-    toast('Back online');
+    if (isCloudAuthenticated()) {
+      toast('Back online — syncing changes…', 'info');
+      cloudSync(null, true);
+    } else {
+      toast('Back online');
+    }
   });
   window.addEventListener('offline', () => {
     updateNetStatus();
-    toast('Offline mode — changes saved locally', 'warn');
+    persistState = 'offline';
+    updatePersistBanner();
+    toast('Offline mode — changes are kept in memory until reconnected', 'warn');
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isCloudAuthenticated() && navigator.onLine && !syncInProgress && !appInitializing) {
+      cloudSync(null, true);
+    }
   });
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   }
 
+  // Show loading state first and bootstrap authoritative records from the database.
+  // NEVER call loadSeedCatalogue() before verifying authentication and loading DB records.
   render();
-  loadSeedCatalogue();
   probeCloudAuth();
 })();

@@ -4,3 +4,21 @@ server/quotedesk.sqlite
 server/quotedesk.sqlite-shm
 server/quotedesk.sqlite-wal
 .DS_Store
+
+.env.*
+!.env.example
+*.sqlite*
+# Local-only credentials and release outputs
+supabase-ca.crt
+*.pem
+!server/supabase-root.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.zip
+*.apk
+*.aab
+*.log
+quotedesk-backup*.json
+quotedesk-*-backup*.json

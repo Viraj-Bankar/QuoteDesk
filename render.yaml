@@ -1,0 +1,34 @@
+# Single-service pilot. No new database. Private credentials are supplied on Render.
+services:
+  - type: web
+    name: quotedesk-agency
+    runtime: node
+    region: frankfurt
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --omit=dev --ignore-scripts && npm run check && npm run test:render
+    startCommand: npm start
+    healthCheckPath: /api/ready
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: QUOTEDESK_RENDER
+        value: "1"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: COOKIE_SECURE
+        value: always
+      - key: ALLOW_OPEN_SETUP
+        value: "false"
+      - key: DB_SSL_REJECT_UNAUTHORIZED
+        value: "true"
+      - key: DB_POOL_MAX
+        value: "5"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SUPABASE_DB_PASSWORD
+        sync: false

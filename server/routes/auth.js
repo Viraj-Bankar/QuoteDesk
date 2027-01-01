@@ -39,8 +39,8 @@ function createAuthRouter({ config, dbLayer, guards }) {
   const adminLimiter = createRateLimiter({ max: 60, windowMs: 60 * 1000 });
   const loginLockout = createLockoutTracker({ maxFailures: 10, windowMs: 15 * 60 * 1000 });
 
-  async function issueSession(req, res, userRow, familyId = crypto.randomUUID()) {
-    const access = signAccessJwt(userRow, dbLayer.jwtSecret, config.accessTokenTtlSec);
+  async function issueSession(req, res, userRow, familyId = (config.mobile ? 'mobile-' + userRow.token_version + '-' : '') + crypto.randomUUID()) {
+    const access = signAccessJwt(userRow, dbLayer.jwtSecret, config.accessTokenTtlSec, familyId.startsWith('mobile-'));
     const refreshRaw = generateOpaqueToken(32);
     const refreshHash = sha256Hex(refreshRaw);
     const csrfToken = generateOpaqueToken(24);
@@ -69,11 +69,23 @@ function createAuthRouter({ config, dbLayer, guards }) {
     };
   }
 
+  if (config.mobile) {
+    router.use('/mobile', require('./mobile').mobileRouter({config, dbLayer, guards, issueSession}));
+    router.use((req, res, next) => {
+      const endpoint = req.path.toLowerCase().replace(/\/+$/, '');
+      if (['/setup','/users','/login'].includes(endpoint) || endpoint.startsWith('/users/')) {
+        return res.status(403).json({ error: 'Use mobile sign-in and Mobile access.' });
+      }
+      next();
+    });
+  }
   router.get('/status', async (_req, res, next) => {
     try {
       const userCount = Number((await stmts.countUsers.get())?.count || 0);
       return res.json({
         setupRequired: userCount === 0 && config.allowOpenSetup,
+        mobileMode: config.mobile?.mode || null,
+        hosted: Boolean(config.hosted),
         hasUsers: userCount > 0
       });
     } catch (err) {
@@ -172,7 +184,7 @@ function createAuthRouter({ config, dbLayer, guards }) {
 
       const userRow = await stmts.getUserByEmail.get(email);
       const ok = await verifyPassword(password, userRow ? userRow.password_hash : null);
-      if (!userRow || !ok || !userRow.active) {
+      if (!userRow || !ok || !userRow.active || (config.mobile && userRow.role !== 'owner')) {
         loginLockout.recordFailure(`ip:${ip}`);
         loginLockout.recordFailure(`email:${email}`);
         logAudit({
@@ -226,7 +238,7 @@ function createAuthRouter({ config, dbLayer, guards }) {
 
       const oldHash = sha256Hex(rawRefresh);
       const existing = await stmts.getSession.get(oldHash);
-      if (!existing) {
+      if (!existing || (config.mobile && !existing.family_id.startsWith('mobile-'))) {
         clearAuthCookies(res, req, config);
         return res.status(401).json({ error: 'Invalid refresh token' });
       }
@@ -281,14 +293,15 @@ function createAuthRouter({ config, dbLayer, guards }) {
         return res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
       }
 
-      const userRow = await stmts.getUserById.get(result.userId);
-      if (!userRow || !userRow.active) {
+      const userRow = await (config.mobile ? stmts.approvedUser : stmts.getUserById).get(result.userId);
+      if (!userRow || !userRow.active ||
+          (config.mobile && !result.familyId.startsWith('mobile-' + userRow.token_version + '-'))) {
         await stmts.revokeSessionFamily.run(nowIso, result.familyId);
         clearAuthCookies(res, req, config);
         return res.status(401).json({ error: 'Account inactive' });
       }
 
-      const access = signAccessJwt(userRow, dbLayer.jwtSecret, config.accessTokenTtlSec);
+      const access = signAccessJwt(userRow, dbLayer.jwtSecret, config.accessTokenTtlSec, result.familyId.startsWith('mobile-'));
       const csrfToken = cookies.qd_csrf || generateOpaqueToken(24);
       setAuthCookies(res, req, config, {
         accessToken: access.token,
@@ -387,6 +400,7 @@ function createAuthRouter({ config, dbLayer, guards }) {
       }
       const currentPw = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
       const pwCheck = validatePassword(req.body?.newPassword);
+      if (config.mobile && pwCheck.ok && pwCheck.value.length < 15) return res.status(400).json({error:'Choose at least 15 characters.'});
       if (!currentPw) return res.status(400).json({ error: 'Current password is required.' });
       if (!pwCheck.ok) return res.status(400).json({ error: pwCheck.error });
 
@@ -401,10 +415,12 @@ function createAuthRouter({ config, dbLayer, guards }) {
 
       const newHash = await hashPassword(pwCheck.value);
       const nowIso = new Date().toISOString();
-      await stmts.updateUserPassword.run(newHash, nowIso, req.user.id);
-      await stmts.revokeAllUserSessions.run(nowIso, req.user.id);
-
-      const updatedUser = await stmts.getUserById.get(req.user.id);
+      const updatedUser = await runTx(async tx => {
+        const updated = await tx.replacePassword.run(newHash, nowIso, req.user.id, req.user.tokenVersion);
+        if (!updated.changes) throw Object.assign(Error('Account changed. Sign in again.'), {statusCode:409});
+        await tx.revokeAllUserSessions.run(nowIso, req.user.id);
+        return tx.getUserById.get(req.user.id);
+      });
       logAudit({
         company: 'system',
         action: 'auth.password_changed',

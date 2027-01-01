@@ -128,7 +128,7 @@ function base64UrlJson(obj) {
  * Signs a strict HS256 JWT access token using Node's built-in HMAC-SHA256.
  * Time Complexity: O(1). Space Complexity: O(1).
  */
-function signAccessJwt(user, secret, ttlSec) {
+function signAccessJwt(user, secret, ttlSec, mobilePassword = false) {
   const nowSec = Math.floor(Date.now() / 1000);
   const jti = crypto.randomUUID();
   const headerB64 = base64UrlJson({ alg: 'HS256', typ: 'JWT' });
@@ -138,6 +138,7 @@ function signAccessJwt(user, secret, ttlSec) {
     typ: 'access',
     jti,
     sub: user.id,
+    mobilePassword,
     role: user.role,
     tv: Number(user.token_version ?? user.tokenVersion ?? 1),
     iat: nowSec,
@@ -472,7 +473,7 @@ function publicUser(row) {
   const companiesSet = row.companies instanceof Set ? row.companies : parseUserCompanies(row.companies);
   return {
     id: row.id,
-    email: row.email,
+    email: row.email?.endsWith('@mobile.invalid') ? null : row.email,
     name: row.name,
     role: row.role,
     companies: [...companiesSet],
@@ -596,7 +597,7 @@ function createAuthGuards({ config, dbLayer }) {
       }
 
       const payload = verifyAccessJwt(jwtToken, dbLayer.jwtSecret);
-      if (!payload) {
+      if (!payload || (config.mobile && payload.mobilePassword !== true)) {
         authLockout.recordFailure(`bearer:${ip}`);
         return res.status(401).json({ error: 'Invalid or expired authentication token' });
       }
@@ -606,7 +607,7 @@ function createAuthGuards({ config, dbLayer }) {
         return res.status(401).json({ error: 'Session token has been revoked' });
       }
 
-      const userRow = await dbLayer.stmts.getUserById.get(payload.sub);
+      const userRow = await (config.mobile ? dbLayer.stmts.approvedUser : dbLayer.stmts.getUserById).get(payload.sub);
       if (!userRow || !userRow.active) {
         return res.status(401).json({ error: 'Account inactive or not found' });
       }

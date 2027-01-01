@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { VALID_COMPANIES, VALID_KINDS } = require('../config');
 const { createRateLimiter } = require('../security');
 const { isSafeId, validateRecord, csvCell, cleanString } = require('../validators');
+const { ensureCatalogueSeeded } = require('../catalogue-seed');
 
 function formatRow(row) {
   let item;
@@ -23,6 +24,14 @@ function formatRow(row) {
     updatedAt: row.updated_at,
     ...(row.deleted_at ? { deletedAt: row.deleted_at } : {})
   };
+}
+
+function parseExpectedVersion(val) {
+  if (val === undefined || val === null || val === '') return undefined;
+  const cleaned = String(val).replace(/^W\/|"|"$/g, '').trim();
+  if (!cleaned) return undefined;
+  const n = Number(cleaned);
+  return Number.isInteger(n) && n >= 0 ? n : undefined;
 }
 
 /**
@@ -131,10 +140,15 @@ function createWorkspaceRouter({ dbLayer, guards }) {
     async (req, res, next) => {
       try {
         const { company } = req.params;
+        // Single-flight idempotent check guarantees a fresh database has its 301 catalogue
+        // entries before the first authenticated client reads it, never from localStorage.
+        await ensureCatalogueSeeded(dbLayer);
+
         const rows = await stmts.listActiveByCompany.all(company);
         const out = {
           company,
           serverTime: new Date().toISOString(),
+          counts: { quotes: 0, clients: 0, products: 0, settings: 0 },
           quotes: [],
           clients: [],
           products: [],
@@ -154,7 +168,64 @@ function createWorkspaceRouter({ dbLayer, guards }) {
           seen[r.kind].add(formatted.id);
           out[r.kind].push(formatted);
         }
+        out.counts = {
+          quotes: out.quotes.length,
+          clients: out.clients.length,
+          products: out.products.length,
+          settings: out.settings.length
+        };
         return res.json(out);
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // Paginated cursor-based delta/bootstrap endpoint (scales cleanly past 500+ records).
+  router.get(
+    '/:company/changes',
+    readLimiter,
+    requireAuth,
+    requireCompanyAccess,
+    async (req, res, next) => {
+      try {
+        const { company } = req.params;
+        const kind = String(req.query.kind || '').trim();
+        if (!VALID_KINDS.has(kind)) {
+          return res.status(400).json({ error: 'Valid kind query parameter is required (quotes, clients, products, settings)' });
+        }
+        if (kind === 'products') {
+          await ensureCatalogueSeeded(dbLayer);
+        }
+        const includeDeleted = req.query.includeDeleted === '1';
+        const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
+        const rawSince = String(req.query.since || '').trim();
+        const since = rawSince && !Number.isNaN(Date.parse(rawSince)) ? rawSince : '';
+        const afterId = String(req.query.afterId || '').trim();
+
+        const queryStmt = includeDeleted ? stmts.listRecordsCursor : stmts.listActiveRecordsCursor;
+        const rows = await queryStmt.all(company, kind, since, since, afterId, limit + 1);
+        const hasMore = rows.length > limit;
+        const slice = hasMore ? rows.slice(0, limit) : rows;
+        const items = [];
+        for (const r of slice) {
+          const formatted = formatRow(r);
+          if (formatted) items.push(formatted);
+        }
+        const lastRow = slice.length ? slice[slice.length - 1] : null;
+        const lastCursor = lastRow ? { updatedAt: lastRow.updated_at, id: lastRow.id } : null;
+        const nextCursor = hasMore ? lastCursor : null;
+
+        return res.json({
+          ok: true,
+          company,
+          kind,
+          serverTime: new Date().toISOString(),
+          items,
+          hasMore,
+          nextCursor,
+          lastCursor
+        });
       } catch (err) {
         return next(err);
       }
@@ -174,6 +245,7 @@ function createWorkspaceRouter({ dbLayer, guards }) {
         const changes = body.changes || {};
         const deletes = body.deletes || [];
         const since = typeof body.since === 'string' ? body.since : '';
+        const returnRecords = body.returnRecords !== false;
         const actor = req.user;
         const ip = getClientIp(req);
         const requestId = req.id;
@@ -207,25 +279,24 @@ function createWorkspaceRouter({ dbLayer, guards }) {
                   continue;
                 }
 
-                const baseVersion = rawItem.baseVersion !== undefined ? Number(rawItem.baseVersion) : undefined;
+                const baseVersion = parseExpectedVersion(rawItem.baseVersion ?? rawItem._version);
                 const forceOverwrite = rawItem.force === true;
                 const existing = await findExistingRecord(txStmts, company, kind, logicalId);
 
-                if (
-                  existing &&
-                  !forceOverwrite &&
-                  Number.isFinite(baseVersion) &&
-                  baseVersion < Number(existing.version)
-                ) {
-                  conflicts.push({
-                    kind,
-                    id: logicalId,
-                    reason: 'version_conflict',
-                    serverVersion: Number(existing.version),
-                    deleted: Boolean(existing.deleted_at),
-                    serverRecord: formatRow(existing)
-                  });
-                  continue;
+                if (existing && !forceOverwrite) {
+                  // Strict optimistic concurrency: existing records (including tombstones)
+                  // can NEVER be overwritten without a matching baseVersion.
+                  if (baseVersion === undefined || baseVersion !== Number(existing.version)) {
+                    conflicts.push({
+                      kind,
+                      id: logicalId,
+                      reason: existing.deleted_at ? 'record_deleted' : baseVersion === undefined ? 'missing_base_version' : 'version_conflict',
+                      serverVersion: Number(existing.version),
+                      deleted: Boolean(existing.deleted_at),
+                      serverRecord: formatRow(existing)
+                    });
+                    continue;
+                  }
                 }
 
                 let cleaned;
@@ -240,11 +311,54 @@ function createWorkspaceRouter({ dbLayer, guards }) {
                 const storageId = existing ? existing.id : `${company}:${kind}:${logicalId}`;
                 const serialized = JSON.stringify(cleaned);
                 if (existing) {
-                  await txStmts.updateRecord.run(serialized, now, nextVersion, actor.id, storageId, company, kind);
+                  const upd = forceOverwrite
+                    ? await txStmts.updateRecord.run(serialized, now, nextVersion, actor.id, storageId, company, kind)
+                    : await txStmts.updateRecordIfVersion.run(
+                        serialized,
+                        now,
+                        nextVersion,
+                        actor.id,
+                        storageId,
+                        company,
+                        kind,
+                        Number(existing.version)
+                      );
+                  if (!upd || upd.changes !== 1) {
+                    const latest = await findExistingRecord(txStmts, company, kind, logicalId);
+                    conflicts.push({
+                      kind,
+                      id: logicalId,
+                      reason: 'version_conflict',
+                      serverVersion: latest ? Number(latest.version) : undefined,
+                      deleted: Boolean(latest?.deleted_at),
+                      serverRecord: latest ? formatRow(latest) : null
+                    });
+                    continue;
+                  }
                 } else {
-                  await txStmts.insertRecord.run(storageId, company, kind, serialized, now, nextVersion, actor.id);
+                  const ins = await txStmts.insertRecordIgnore.run(
+                    storageId,
+                    company,
+                    kind,
+                    serialized,
+                    now,
+                    nextVersion,
+                    actor.id
+                  );
+                  if (!ins || ins.changes !== 1) {
+                    const latest = await findExistingRecord(txStmts, company, kind, logicalId);
+                    conflicts.push({
+                      kind,
+                      id: logicalId,
+                      reason: 'version_conflict',
+                      serverVersion: latest ? Number(latest.version) : undefined,
+                      deleted: Boolean(latest?.deleted_at),
+                      serverRecord: latest ? formatRow(latest) : null
+                    });
+                    continue;
+                  }
                 }
-                applied[kind].push({ id: logicalId, version: nextVersion, updatedAt: now });
+                applied[kind].push({ id: logicalId, version: nextVersion, updatedAt: now, record: { ...cleaned, id: logicalId, company, version: nextVersion, updatedAt: now } });
               }
             }
 
@@ -257,9 +371,25 @@ function createWorkspaceRouter({ dbLayer, guards }) {
               const logicalId = String(del?.id || '');
               if (!VALID_KINDS.has(kind) || kind === 'settings' || !isSafeId(logicalId)) continue;
               const existing = await findExistingRecord(txStmts, company, kind, logicalId);
-              if (!existing || existing.deleted_at) continue;
+              if (!existing || existing.deleted_at) {
+                deleted.push({ kind, id: logicalId, alreadyDeleted: true, version: existing ? Number(existing.version) : undefined });
+                continue;
+              }
+              const delBaseVersion = parseExpectedVersion(del?.baseVersion);
+              const forceDel = del?.force === true;
+              if (!forceDel && delBaseVersion !== undefined && delBaseVersion !== Number(existing.version)) {
+                conflicts.push({
+                  kind,
+                  id: logicalId,
+                  reason: 'delete_version_conflict',
+                  serverVersion: Number(existing.version),
+                  deleted: false,
+                  serverRecord: formatRow(existing)
+                });
+                continue;
+              }
               const nextVersion = Number(existing.version) + 1;
-              await txStmts.softDeleteRecord.run(
+              const delRes = await txStmts.softDeleteRecordIfVersion.run(
                 now,
                 now,
                 nextVersion,
@@ -267,8 +397,21 @@ function createWorkspaceRouter({ dbLayer, guards }) {
                 company,
                 kind,
                 `${company}:${kind}:${logicalId}`,
-                logicalId
+                logicalId,
+                Number(existing.version)
               );
+              if (!delRes || delRes.changes !== 1) {
+                const latest = await findExistingRecord(txStmts, company, kind, logicalId);
+                conflicts.push({
+                  kind,
+                  id: logicalId,
+                  reason: 'delete_version_conflict',
+                  serverVersion: latest ? Number(latest.version) : undefined,
+                  deleted: Boolean(latest?.deleted_at),
+                  serverRecord: latest ? formatRow(latest) : null
+                });
+                continue;
+              }
               deleted.push({ kind, id: logicalId, version: nextVersion, deletedAt: now });
             }
 
@@ -286,22 +429,24 @@ function createWorkspaceRouter({ dbLayer, guards }) {
             }
           }
 
-          const validSince = since && !Number.isNaN(Date.parse(since)) ? since : '';
           const records = {};
-          for (const kind of VALID_KINDS) {
-            const rows = validSince
-              ? await txStmts.listRecordsSince.all(company, kind, validSince)
-              : await txStmts.listAllRecords.all(company, kind);
-            const seen = new Set();
-            const items = [];
-            for (const r of rows) {
-              const formatted = formatRow(r);
-              if (!formatted) continue;
-              if (seen.has(formatted.id)) continue;
-              seen.add(formatted.id);
-              items.push(formatted);
+          if (returnRecords) {
+            const validSince = since && !Number.isNaN(Date.parse(since)) ? since : '';
+            for (const kind of VALID_KINDS) {
+              const rows = validSince
+                ? await txStmts.listRecordsSince.all(company, kind, validSince)
+                : await txStmts.listAllRecords.all(company, kind);
+              const seen = new Set();
+              const items = [];
+              for (const r of rows) {
+                const formatted = formatRow(r);
+                if (!formatted) continue;
+                if (seen.has(formatted.id)) continue;
+                seen.add(formatted.id);
+                items.push(formatted);
+              }
+              records[kind] = items;
             }
-            records[kind] = items;
           }
 
           return {
@@ -312,7 +457,7 @@ function createWorkspaceRouter({ dbLayer, guards }) {
             applied,
             deleted,
             conflicts,
-            records
+            ...(returnRecords ? { records } : {})
           };
         });
 
@@ -564,32 +709,94 @@ function createWorkspaceRouter({ dbLayer, guards }) {
         return res.status(400).json({ error: 'Invalid record id format' });
       }
 
-      const existing = await findExistingRecord(stmts, company, kind, logicalId);
       const ifMatchHeader = req.headers['if-match'];
       const expectedVersion =
         ifMatchHeader !== undefined
-          ? Number(String(ifMatchHeader).replace(/^W\/|"|"$/g, ''))
-          : raw.baseVersion !== undefined
-          ? Number(raw.baseVersion)
-          : undefined;
-
-      if (existing && Number.isFinite(expectedVersion) && expectedVersion !== Number(existing.version)) {
-        return res.status(409).json({
-          error: 'Record was modified on another device. Refresh and retry.',
-          serverVersion: Number(existing.version),
-          record: formatRow(existing)
-        });
-      }
-
+          ? parseExpectedVersion(ifMatchHeader)
+          : parseExpectedVersion(raw.baseVersion ?? raw._version);
+      const forceOverwrite = raw.force === true;
       const cleaned = validateRecord(kind, raw, company, logicalId);
-      const now = new Date().toISOString();
-      const nextVersion = existing ? Number(existing.version) + 1 : 1;
-      const storageId = existing ? existing.id : `${company}:${kind}:${logicalId}`;
 
-      if (existing) {
-        await stmts.updateRecord.run(JSON.stringify(cleaned), now, nextVersion, req.user.id, storageId, company, kind);
-      } else {
-        await stmts.insertRecord.run(storageId, company, kind, JSON.stringify(cleaned), now, nextVersion, req.user.id);
+      const txResult = await runTx(async (txStmts) => {
+        const existing = await findExistingRecord(txStmts, company, kind, logicalId);
+
+        if (existing && !forceOverwrite) {
+          if (expectedVersion !== undefined && expectedVersion !== Number(existing.version)) {
+            return {
+              conflict: true,
+              deleted: Boolean(existing.deleted_at),
+              serverVersion: Number(existing.version),
+              record: formatRow(existing)
+            };
+          }
+          if (existing.deleted_at && expectedVersion === undefined) {
+            return {
+              conflict: true,
+              deleted: true,
+              serverVersion: Number(existing.version),
+              record: formatRow(existing)
+            };
+          }
+        }
+
+        const now = new Date().toISOString();
+        const nextVersion = existing ? Number(existing.version) + 1 : 1;
+        const storageId = existing ? existing.id : `${company}:${kind}:${logicalId}`;
+
+        if (existing) {
+          const upd = forceOverwrite
+            ? await txStmts.updateRecord.run(JSON.stringify(cleaned), now, nextVersion, req.user.id, storageId, company, kind)
+            : await txStmts.updateRecordIfVersion.run(
+                JSON.stringify(cleaned),
+                now,
+                nextVersion,
+                req.user.id,
+                storageId,
+                company,
+                kind,
+                Number(existing.version)
+              );
+          if (!upd || upd.changes !== 1) {
+            const latest = await findExistingRecord(txStmts, company, kind, logicalId);
+            return {
+              conflict: true,
+              deleted: Boolean(latest?.deleted_at),
+              serverVersion: latest ? Number(latest.version) : undefined,
+              record: latest ? formatRow(latest) : null
+            };
+          }
+        } else {
+          const ins = await txStmts.insertRecordIgnore.run(
+            storageId,
+            company,
+            kind,
+            JSON.stringify(cleaned),
+            now,
+            nextVersion,
+            req.user.id
+          );
+          if (!ins || ins.changes !== 1) {
+            const latest = await findExistingRecord(txStmts, company, kind, logicalId);
+            return {
+              conflict: true,
+              deleted: Boolean(latest?.deleted_at),
+              serverVersion: latest ? Number(latest.version) : undefined,
+              record: latest ? formatRow(latest) : null
+            };
+          }
+        }
+        return { conflict: false, nextVersion, now };
+      });
+
+      if (txResult.conflict) {
+        return res.status(409).json({
+          error: txResult.deleted
+            ? 'Record was deleted on another device. Refresh and retry.'
+            : 'Record was modified on another device. Refresh and retry.',
+          deleted: txResult.deleted,
+          serverVersion: txResult.serverVersion,
+          record: txResult.record
+        });
       }
 
       logAudit({
@@ -600,13 +807,13 @@ function createWorkspaceRouter({ dbLayer, guards }) {
         ip: getClientIp(req),
         requestId: req.id
       });
-      res.setHeader('ETag', `"${nextVersion}"`);
+      res.setHeader('ETag', `"${txResult.nextVersion}"`);
       return res.json({
         ok: true,
         id: logicalId,
-        version: nextVersion,
-        updatedAt: now,
-        record: { ...cleaned, version: nextVersion, updatedAt: now }
+        version: txResult.nextVersion,
+        updatedAt: txResult.now,
+        record: { ...cleaned, version: txResult.nextVersion, updatedAt: txResult.now }
       });
     } catch (err) {
       return next(err);
@@ -648,22 +855,53 @@ function createWorkspaceRouter({ dbLayer, guards }) {
         if (!isSafeId(String(id || ''))) {
           return res.status(400).json({ error: 'Invalid record id format' });
         }
-        const existing = await findExistingRecord(stmts, company, kind, id);
-        if (!existing || existing.deleted_at) {
-          return res.json({ ok: true, deleted: 0 });
+        const expectedVersion = parseExpectedVersion(req.headers['if-match'] ?? req.query.baseVersion);
+        const delResult = await runTx(async (txStmts) => {
+          const existing = await findExistingRecord(txStmts, company, kind, id);
+          if (!existing || existing.deleted_at) {
+            return { alreadyDeleted: true, changes: 0 };
+          }
+          if (expectedVersion !== undefined && expectedVersion !== Number(existing.version)) {
+            return {
+              conflict: true,
+              serverVersion: Number(existing.version),
+              record: formatRow(existing)
+            };
+          }
+          const now = new Date().toISOString();
+          const nextVersion = Number(existing.version) + 1;
+          const result = await txStmts.softDeleteRecordIfVersion.run(
+            now,
+            now,
+            nextVersion,
+            req.user.id,
+            company,
+            kind,
+            `${company}:${kind}:${id}`,
+            id,
+            Number(existing.version)
+          );
+          if (!result || result.changes !== 1) {
+            const latest = await findExistingRecord(txStmts, company, kind, id);
+            return {
+              conflict: true,
+              serverVersion: latest ? Number(latest.version) : undefined,
+              record: latest ? formatRow(latest) : null
+            };
+          }
+          return { conflict: false, changes: result.changes, version: nextVersion, deletedAt: now };
+        });
+
+        if (delResult.conflict) {
+          return res.status(409).json({
+            error: 'Record was modified on another device before deletion. Refresh and retry.',
+            serverVersion: delResult.serverVersion,
+            record: delResult.record
+          });
         }
-        const now = new Date().toISOString();
-        const nextVersion = Number(existing.version) + 1;
-        const result = await stmts.softDeleteRecord.run(
-          now,
-          now,
-          nextVersion,
-          req.user.id,
-          company,
-          kind,
-          `${company}:${kind}:${id}`,
-          id
-        );
+        if (delResult.alreadyDeleted) {
+          return res.json({ ok: true, deleted: 0, alreadyDeleted: true });
+        }
         logAudit({
           company,
           action: `${kind}.delete`,
@@ -672,7 +910,7 @@ function createWorkspaceRouter({ dbLayer, guards }) {
           ip: getClientIp(req),
           requestId: req.id
         });
-        return res.json({ ok: true, deleted: result.changes, version: nextVersion, deletedAt: now });
+        return res.json({ ok: true, deleted: delResult.changes, version: delResult.version, deletedAt: delResult.deletedAt });
       } catch (err) {
         return next(err);
       }

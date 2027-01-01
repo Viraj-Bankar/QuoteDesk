@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { Pool } = require('pg');
 
 const SCHEMA_SQL_PATH = path.join(__dirname, '..', 'supabase', 'migrations', '001_init.sql');
+const MIGRATION_002_SQL_PATH = path.join(__dirname, '..', 'supabase', 'migrations', '002_catalogue_and_sync.sql');
 
 /**
  * Wraps a parameterized Postgres query onto a familiar { get, all, run } interface.
@@ -53,16 +54,44 @@ function buildPgStmts(queryable) {
     ),
     listRecordsSince: makePgStmt(
       queryable,
-      'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = $1 AND kind = $2 AND updated_at > $3 ORDER BY updated_at ASC'
+      'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = $1 AND kind = $2 AND updated_at > $3 ORDER BY updated_at ASC, id ASC'
+    ),
+    listRecordsCursor: makePgStmt(
+      queryable,
+      `SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by
+       FROM records
+       WHERE company = $1 AND kind = $2
+         AND (updated_at > $3 OR (updated_at = $4 AND id > $5))
+       ORDER BY updated_at ASC, id ASC
+       LIMIT $6`
+    ),
+    listActiveRecordsCursor: makePgStmt(
+      queryable,
+      `SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by
+       FROM records
+       WHERE company = $1 AND kind = $2 AND deleted_at IS NULL
+         AND (updated_at > $3 OR (updated_at = $4 AND id > $5))
+       ORDER BY updated_at ASC, id ASC
+       LIMIT $6`
     ),
     listActiveByCompany: makePgStmt(
       queryable,
       'SELECT id, company, kind, data, updated_at, version, deleted_at, updated_by FROM records WHERE company = $1 AND deleted_at IS NULL ORDER BY kind ASC, updated_at DESC'
     ),
+    countActiveRecords: makePgStmt(
+      queryable,
+      'SELECT COUNT(*)::int AS count FROM records WHERE company = $1 AND kind = $2 AND deleted_at IS NULL'
+    ),
     insertRecord: makePgStmt(
       queryable,
       `INSERT INTO records (id, company, kind, data, updated_at, version, deleted_at, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)`
+    ),
+    insertRecordIgnore: makePgStmt(
+      queryable,
+      `INSERT INTO records (id, company, kind, data, updated_at, version, deleted_at, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)
+       ON CONFLICT (id) DO NOTHING`
     ),
     updateRecord: makePgStmt(
       queryable,
@@ -70,13 +99,50 @@ function buildPgStmts(queryable) {
        SET data = $1, updated_at = $2, version = $3, deleted_at = NULL, updated_by = $4
        WHERE id = $5 AND company = $6 AND kind = $7`
     ),
+    updateRecordIfVersion: makePgStmt(
+      queryable,
+      `UPDATE records
+       SET data = $1, updated_at = $2, version = $3, deleted_at = NULL, updated_by = $4
+       WHERE id = $5 AND company = $6 AND kind = $7 AND version = $8`
+    ),
     softDeleteRecord: makePgStmt(
       queryable,
       `UPDATE records
        SET deleted_at = $1, updated_at = $2, version = $3, updated_by = $4
        WHERE company = $5 AND kind = $6 AND (id = $7 OR id = $8) AND deleted_at IS NULL`
     ),
+    softDeleteRecordIfVersion: makePgStmt(
+      queryable,
+      `UPDATE records
+       SET deleted_at = $1, updated_at = $2, version = $3, updated_by = $4
+       WHERE company = $5 AND kind = $6 AND (id = $7 OR id = $8) AND deleted_at IS NULL AND version = $9`
+    ),
     deleteAllCompanyRecords: makePgStmt(queryable, 'DELETE FROM records WHERE company = $1'),
+
+    // Catalogue seed tracking + advisory lock for concurrent startups/logins
+    async acquireSeedLock(lockKey) {
+      await queryable.query('SELECT pg_advisory_xact_lock(hashtext($1))', [String(lockKey)]);
+    },
+    getCatalogueSeed: makePgStmt(
+      queryable,
+      'SELECT company, seed_version, total_items, inserted_count, skipped_count, applied_at FROM catalogue_seeds WHERE company = $1 AND seed_version = $2'
+    ),
+    insertCatalogueSeed: makePgStmt(
+      queryable,
+      `INSERT INTO catalogue_seeds (company, seed_version, total_items, inserted_count, skipped_count, applied_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (company, seed_version) DO NOTHING`
+    ),
+    listCatalogueSeedItems: makePgStmt(
+      queryable,
+      'SELECT seed_id, seed_version, applied_at FROM catalogue_seed_items WHERE company = $1'
+    ),
+    insertCatalogueSeedItem: makePgStmt(
+      queryable,
+      `INSERT INTO catalogue_seed_items (company, seed_id, seed_version, applied_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (company, seed_id) DO NOTHING`
+    ),
 
     // Counters (atomic UPSERT)
     nextCounter: makePgStmt(
@@ -117,6 +183,15 @@ function buildPgStmts(queryable) {
     ),
     getUserByEmail: makePgStmt(queryable, 'SELECT * FROM users WHERE email = $1'),
     getUserById: makePgStmt(queryable, 'SELECT * FROM users WHERE id = $1'),
+    mobileByPhone: makePgStmt(queryable, `SELECT u.*,m.phone,m.temporary_until FROM approved_mobiles m JOIN users u ON u.id=m.user_id WHERE m.phone=$1`),
+    mobileById: makePgStmt(queryable, `SELECT * FROM approved_mobiles WHERE user_id=$1`),
+    approvedUser: makePgStmt(queryable, `SELECT u.* FROM users u JOIN approved_mobiles m ON u.id=m.user_id WHERE u.id=$1 AND u.active=1 AND m.temporary_until IS NULL`),
+    mobileList: makePgStmt(queryable, `SELECT m.user_id,m.phone,m.temporary_until,u.name,u.role,u.companies,u.active FROM approved_mobiles m JOIN users u ON u.id=m.user_id ORDER BY u.created_at`),
+    linkedOwner: makePgStmt(queryable, `SELECT 1 FROM approved_mobiles m JOIN users u ON u.id=m.user_id WHERE u.active=1 AND u.role='owner' AND m.temporary_until IS NULL LIMIT 1`),
+    linkMobile: makePgStmt(queryable, `INSERT INTO approved_mobiles(user_id,phone,approved_by,approved_at,temporary_until) VALUES ($1,$2,$3,$4,$5)`),
+    replaceMobile: makePgStmt(queryable, `UPDATE approved_mobiles SET phone=$1,approved_at=$2 WHERE user_id=$3`),
+    setTemporary: makePgStmt(queryable, `UPDATE approved_mobiles SET temporary_until=$1 WHERE user_id=$2`),
+    replacePassword: makePgStmt(queryable, `UPDATE users SET password_hash=$1,token_version=token_version+1,updated_at=$2 WHERE id=$3 AND token_version=$4 AND active=1`),
     listUsers: makePgStmt(
       queryable,
       'SELECT id, email, name, role, companies, active, token_version AS "tokenVersion", created_at AS "createdAt", updated_at AS "updatedAt", last_login_at AS "lastLoginAt" FROM users ORDER BY created_at ASC'
@@ -198,17 +273,33 @@ async function initPostgresDatabase(config) {
     max: config.dbPoolMax,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
-    ssl: useSsl ? { rejectUnauthorized: config.dbSslRejectUnauthorized } : false
+    ssl: config.hosted ? require('./render').databaseTLS() : useSsl ? { rejectUnauthorized: config.dbSslRejectUnauthorized } : false
   });
 
   pool.on('error', (err) => {
     console.error('[QuoteDesk] Postgres pool error:', err?.message || err);
   });
 
-  // Apply idempotent schema & RLS policies on startup.
-  const schemaSql = fs.readFileSync(SCHEMA_SQL_PATH, 'utf8');
-  await pool.query(schemaSql);
+  if (config.hosted) {
+    try {
+      await require('./render').checkExistingWorkspace(pool);
+    } catch (err) {
+      await pool.end();
+      throw err;
+    }
+  } else {
+    // Apply idempotent schema & RLS policies on startup.
+    const schemaSql = fs.readFileSync(SCHEMA_SQL_PATH, 'utf8');
+    await pool.query(schemaSql);
+    if (fs.existsSync(MIGRATION_002_SQL_PATH)) {
+      const mig002Sql = fs.readFileSync(MIGRATION_002_SQL_PATH, 'utf8');
+      await pool.query(mig002Sql);
+    }
 
+    if (config.mobile) {
+      await pool.query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', '004_approved_mobiles.sql'), 'utf8'));
+    }
+  }
   const stmts = buildPgStmts(pool);
 
   let jwtSecret = config.jwtSecret;
@@ -292,6 +383,7 @@ async function initPostgresDatabase(config) {
 
   return {
     engine: 'postgres',
+    hosted: Boolean(config.hosted),
     pool,
     stmts,
     jwtSecret,

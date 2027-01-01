@@ -1,76 +1,56 @@
-# QuoteDesk v2.6.2
+# QuoteDesk | Render pilot
 
-A polished, offline-first quotation management Progressive Web App (PWA) for **Alliance** and **Green Gallery**, backed by an optional hardened Node.js + Express + SQLite API.
+**Already using the mobile password release?** Follow [DEPLOY-RENDER.md](DEPLOY-RENDER.md). The Blueprint connects to the configured London Supabase workspace. Skip all first-time database and mobile setup commands for Render.
 
-## Key Features
+## Approved mobile login for local use
 
-- **Dual company workspaces** with distinct theming (**Alliance** corporate blue, **Green Gallery** deep green & gold) and strictly isolated data, settings, custom form fields, clients, and catalogues.
-- **Dashboard** with total value hero KPI, conversion rate, average quote value, pending value, interactive clickable status breakdown, setup readiness banner, and quick actions.
-- **2-column Quotation Editor** with searchable client picker (auto-fills phone, email, state, GSTIN, address), searchable product combobox, inline catalogue item creation, line-level discounts, overall discount (apportioned across taxable value and GST), extra charges, auto round-off, CGST+SGST / IGST auto-detection, expandable Notes/Terms & Bank Details accordions, sticky desktop summary panel, and sticky mobile total bar.
-- **Executive A4 Quotation Preview & Print** with dual-brand styling, itemized totals, tax split, optional Discount & HSN/SAC columns, bank details, and clean `@media print` page break handling.
-- **Quotations History** with status filter tabs + live counts, search, sorting, combined value summary strip, inline status updates, desktop context menus, mobile bottom action sheets, duplicate, hold-to-delete confirmation, and formula-safe CSV export.
-- **Clients & Product Catalogue** with monogram badges, GST rate filter, client quote counts & lifetime values, quick "New quote for client", Alliance product thumbnail uploads (compressed raster JPEG), and mobile-friendly card layouts.
-- **Custom Form Designer** with animated toggle switches, conditional dropdown options, reordering, and real-time live form preview.
-- **Backup, Restore & PWA**: JSON backup/restore (with hold-to-confirm overwrite guard), installable offline PWA shell (`quotedesk-shell-v19`), and quiet offline detection banner.
-- **Hardened Optional Cloud API** (`server/index.js`): Node.js + Express + SQLite (`better-sqlite3` `^12.9.0`, WAL mode) with SHA-256 constant-time bearer auth, rate limiting & brute-force lockout, strict ID validation, atomic daily quote numbering (`POST /api/:company/next-number`), company-scoped storage keys, audit logs (`GET /api/audit/:company`), and Helmet CSP.
+**Already have your owner and products on Supabase?** Follow [MOBILE-SETUP.md](MOBILE-SETUP.md). Keep the existing private server settings. Skip the first-time database wizard below.
 
-## Run Locally
+## New installations only
 
-Requires Node.js 20+.
+This package keeps the frontend, both quotation formats, and the database migrations from your updated project. The new setup wizard connects the Node.js backend to a dedicated Supabase project. Run it locally in an interactive terminal. There is no need to paste SQL or credentials into an AI chat.
 
-```bash
-npm install
-npm start
+## 1. Open the project
+
+Extract the ZIP to a new folder. In Antigravity, open the QuoteDesk folder containing package.json. Use Node.js 24, and run these commands in the terminal. On Windows, use npm.cmd if PowerShell blocks npm.ps1.
+
+```powershell
+npm.cmd ci
+npm.cmd run setup:supabase
 ```
 
-Open `http://localhost:3000`. The app runs immediately in browser-only offline mode using `localStorage` (`quotedesk-v1`). Export regular backups from **Settings → Data Backup, Restore & App Install**.
+In the Supabase dashboard, select your QuoteDesk project and click **Connect**. Choose **Session pooler** and **URI**. Copy the PostgreSQL string on port 5432 with the password placeholder unchanged. The project web URL and the API keys have different purposes. See [Supabase connection methods](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
-## Enable Cloud Synchronization (Optional)
+## 2. Complete the prompts
 
-1. Copy `.env.example` to `.env` and set `QUOTEDESK_TOKEN` to a long random secret.
-2. Start the server with those environment variables:
+1. Paste the Session pooler URI into the terminal. Input is hidden. Press Enter.
+2. Type the project's database password and press Enter. Enter it as written, including special characters. The wizard encodes it.
+3. Check the printed project reference against the identifier after /project/ in the dashboard address. Enter the matching reference to confirm. Pressing Enter without the reference cancels before setup writes anything.
+4. Wait for both imports to finish. A new project should show 54 Alliance products and 247 Green Gallery products (226 plants and 21 others).
+5. Supply an owner email you control and choose a separate 14–128 character QuoteDesk password. Enter the password twice. This initial owner can manage both businesses. If you skip the email prompt, run setup again to finish. Use the owner email for the setup wizard only. The app accepts approved mobile numbers and passwords.
 
-```bash
-QUOTEDESK_TOKEN='use-a-long-random-secret' npm start
+The wizard creates a private .env in the project root if it is absent. It stores the encoded database connection URI and a new signing secret. Keep it private and out of Git, ZIPs, frontend files and screenshots. No app password is written to .env. Existing environment settings take precedence. Setup leaves an existing .env intact.
+
+The starter catalogue is imported from the bundled JSON. The wizard does not move existing SQLite customers, quotes, rate changes or accounts. Preserve your original folder and any later business records. Do not upload local database or environment files.
+
+## 3. Verify and run
+
+```powershell
+npm.cmd run check:supabase
+npm.cmd run setup:mobile
+npm.cmd start
 ```
 
-3. Keep the server behind HTTPS with persistent storage for `server/quotedesk.sqlite` (or set `DB_FILE`).
-4. In QuoteDesk → **Settings → Optional Cloud Synchronization**, paste the token, click **Test connection**, then click **Sync now**.
+The first command checks the database without changing records. The second links the owner number. The third starts the server. Keep the terminal open. Go to http://localhost:3000/api/ready and look for {"ok":true,"db":"postgres"}. Then visit http://localhost:3000 and sign in with your approved mobile number and QuoteDesk app password. If the result says sqlite, stop before entering business data and check the active folder and environment settings.
 
-## Verification & Tests
+In Supabase Table Editor, check public.records filtered by kind = products. The app stores product fields inside data. On a fresh project expect 301 active records. The wizard uses the app's own public.schema_migrations table for versions 300, 310 and 330. The dashboard migration activity card may not reflect these SQL executions.
 
-```bash
-npm test
-node --check public/app.js
-node --check public/sw.js
-node --check server/index.js
-node --check tests/smoke.js
-```
+Confirm saving with a temporary catalogue entry. Save a new rate, refresh, sign out, sign back in, and check the same entry. Delete only the temporary entry. For a separate rate history check, create a test quotation before a price change and confirm its price stays unchanged.
 
-See `TESTING.md` for the full QA checklist and `CHANGELOG.md` for release notes.
+## Recovery and limits
 
-## Project Layout
-
-```text
-public/
-  index.html      PWA entry HTML
-  styles.css      Design tokens, dual themes, components, responsive & A4 print CSS
-  app.js          Complete SPA logic, Lucide SVG icons, calculations & sync
-  manifest.json   Web App Manifest
-  sw.js           Service worker (network-first shell, /api/* bypassed)
-  icon.svg        Vector app icon
-server/
-  index.js        Hardened Express + SQLite API server
-tests/
-  smoke.js        Dependency-free calculation & compatibility smoke tests
-package.json      Dependencies & npm scripts
-Dockerfile        Container build definition (Node 20)
-.env.example      Environment variable template
-```
-
-## Operating Notes
-
-- QuoteDesk is an installable web app (PWA), not a native APK/IPA.
-- Email and WhatsApp buttons open the user's mail/WhatsApp client with prefilled summaries; attach exported PDFs manually if needed.
-- Have your accountant verify tax rates, HSN/SAC codes, discount treatment, and wording before issuing statutory documents.
-- Cloud sync merges records using latest-timestamp checks for quotations and is designed for a trusted single operator.
+- If connection fails, verify the project is active and the dashboard Session pooler URI is correct. Keep TLS verification enabled. Report only the redacted error code.
+- If interrupted, rerun setup in the same directory. It checks the database before applying any pending work. Do not delete or reset tables.
+- If the owner already exists, setup does not replace it. Public account setup stays disabled.
+- The included tests explicitly clear cloud database settings before running against isolated SQLite files.
+- The web server is local to this computer. Configure [approved mobile login](MOBILE-SETUP.md), HTTPS hosting and backups before shared business use.

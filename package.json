@@ -9,8 +9,14 @@
     "provision-owner": "node server/provision-owner.js",
     "test": "node tests/smoke.js",
     "test:security": "node --test tests/security.test.js",
-    "test:all": "node tests/smoke.js && node --test tests/security.test.js",
-    "check": "node --check public/app.js && node --check public/sw.js && node --check server/config.js && node --check server/db.js && node --check server/db-postgres.js && node --check server/security.js && node --check server/validators.js && node --check server/provision-owner.js && node --check server/routes/auth.js && node --check server/routes/workspace.js && node --check server/index.js && node --check tests/smoke.js && node --check tests/security.test.js"
+    "test:persistence": "node --test tests/persistence.test.js",
+    "test:all": "node tests/smoke.js && node --test tests/security.test.js && node --test tests/persistence.test.js && node --test tests/mobile.test.js && node --test tests/render.test.js",
+    "check": "node --check public/app.js && node --check public/sw.js && node --check server/config.js && node --check server/catalogue-seed.js && node --check server/db.js && node --check server/db-postgres.js && node --check server/security.js && node --check server/validators.js && node --check server/provision-owner.js && node --check server/routes/auth.js && node --check server/routes/workspace.js && node --check server/index.js && node --check tests/smoke.js && node --check tests/security.test.js && node --check tests/persistence.test.js && node --check quotedesk-supabase.cjs && node --check setup-mobile.cjs && node --check server/routes/mobile.js && node --check public/mobile.js && node --check tests/mobile.test.js && node --check server/render.js && node --check tests/render.test.js",
+    "setup:supabase": "node quotedesk-supabase.cjs",
+    "check:supabase": "node quotedesk-supabase.cjs --check",
+    "test:mobile": "node --test tests/mobile.test.js",
+    "setup:mobile": "node setup-mobile.cjs",
+    "test:render": "node --test tests/render.test.js"
   },
   "engines": {
     "node": ">=20"

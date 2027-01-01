@@ -223,6 +223,9 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     tax += tx;
 
     const cleanItem = {
+      productId: cleanString(it.productId, 128),
+      itemType: it.itemType === 'other' ? 'other' : it.itemType === 'plant' ? 'plant' : '',
+      category: cleanString(it.category, 120),
       name: cleanString(it.name, 300),
       description: cleanString(it.description, 2000, true),
       sizeWeight: cleanString(it.sizeWeight, 300),
@@ -237,6 +240,9 @@ function sanitizeAndRecalcQuote(raw, company, id) {
       gst,
       amount: Math.round((base - d + tx) * 100) / 100
     };
+    if (!cleanItem.productId) delete cleanItem.productId;
+    if (!cleanItem.itemType) delete cleanItem.itemType;
+    if (!cleanItem.category) delete cleanItem.category;
     const img = sanitizeImageUri(it.image);
     if (img) cleanItem.image = img;
     return cleanItem;
@@ -277,6 +283,23 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     };
   }
 
+  // Immutable company identity snapshot captured when the quotation is saved so future
+  // settings edits never rewrite historical quotation PDFs.
+  let companySnapshot = null;
+  if (src.companySnapshot && typeof src.companySnapshot === 'object' && !Array.isArray(src.companySnapshot)) {
+    companySnapshot = {
+      name: cleanString(src.companySnapshot.name, 200),
+      legalName: cleanString(src.companySnapshot.legalName, 240),
+      prefix: cleanString(src.companySnapshot.prefix, 12).toUpperCase(),
+      address: cleanString(src.companySnapshot.address, 600, true),
+      state: cleanString(src.companySnapshot.state, 80),
+      gstin: cleanString(src.companySnapshot.gstin, 32).toUpperCase(),
+      phone: cleanString(src.companySnapshot.phone, 40),
+      email: cleanString(src.companySnapshot.email, 254),
+      website: cleanString(src.companySnapshot.website, 256)
+    };
+  }
+
   const created = ISO_DATE_RE.test(String(src.created || ''))
     ? String(src.created)
     : new Date().toISOString();
@@ -313,6 +336,7 @@ function sanitizeAndRecalcQuote(raw, company, id) {
     otherItems,
     custom,
     ...(bankDetails ? { bankDetails } : {}),
+    ...(companySnapshot ? { companySnapshot } : {}),
     extra,
     roundoff,
     overallDiscount,
@@ -371,6 +395,7 @@ function sanitizeProduct(raw, company, id) {
     id,
     company,
     itemType: src.itemType === 'other' ? 'other' : 'plant',
+    category: cleanString(src.category, 120),
     name,
     height: cleanString(src.height, 120),
     bagSize: cleanString(src.bagSize, 120),
