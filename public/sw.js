@@ -1,4 +1,4 @@
-const CACHE = 'quotedesk-shell-v30';
+const CACHE = 'quotedesk-shell-v31';
 const SHELL = [
   '/',
   '/index.html',

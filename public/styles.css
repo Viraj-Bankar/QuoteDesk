@@ -250,24 +250,18 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .brand-mark {
   width: 32px;
   height: 32px;
-  border-radius: 9px;
-  background: var(--metal-pill-bg);
-  color: #fff;
+  background: transparent;
+  box-shadow: none;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   position: relative;
-  box-shadow: var(--metal-pill-ring);
-  transition: background var(--t-med) var(--ease), box-shadow var(--t-med) var(--ease);
 }
-.brand-mark-txt {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-  line-height: 1;
-}
-[data-theme="green-gallery"] .brand-mark-txt {
-  color: var(--metal-hi);
+.brand-mark-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
 }
 .brand-text { min-width: 0; }
 .brand-name { font-size: 14.5px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; color: var(--ink); }
@@ -1590,6 +1584,29 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
 .qp-header {
   display: flex; justify-content: space-between; align-items: flex-start; gap: 24px;
   padding-bottom: 18px;
+  break-inside: avoid;
+}
+.qp-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  break-inside: avoid;
+}
+.qp-brand-info {
+  min-width: 0;
+}
+.qp-logo-wrap {
+  width: 96px;
+  height: 96px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--doc-deep);
+  border: 1.5px solid var(--doc-metal-solid);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 .qp-company-name { font-size: 22px; font-weight: 700; color: var(--doc-deep); letter-spacing: -0.025em; margin: 0 0 6px; }
 .qp-company-meta { font-size: 11px; color: #475569; line-height: 1.55; }
@@ -1934,7 +1951,7 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
 
 @media (max-width: 560px) {
   .topbar { height: 56px; padding: 0 12px; }
-  .topbar-brand-mobile > span { display: none; }
+  .topbar-brand-mobile { font-size: 14px; white-space: nowrap; }
   #topNewQuote span.btn-lbl-txt { display: none; }
   #topNewQuote::after { content: 'New'; font-size: 12px; font-weight: 600; }
   .main { padding: 16px 12px 104px; }
@@ -1965,10 +1982,12 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
    ========================================================================= */
 @page { size: A4; margin: 0; }
 .qp-logo {
-  height: 52px;
-  width: auto;
+  width: 100%;
+  height: 100%;
+  max-width: 88px;
+  max-height: 88px;
   object-fit: contain;
-  margin-bottom: 6px;
+  margin: 0;
   display: block;
 }
 .qp-size-cell {
@@ -2331,7 +2350,7 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
   .qp-viewport { padding: 0 !important; border: 0 !important; background: transparent !important; overflow: visible !important; }
   .qp-zoom-stage { width: auto !important; height: auto !important; }
   .quote-paper { width: auto !important; min-width: 0 !important; max-width: none !important; transform: none !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 10mm 12mm !important; }
-  .qp-accent-bar, .qp-metallic-line, .qp-table th, .qp-table.qp-clean tbody tr:nth-child(even) td, .qp-section-heading::after, .qp-trow.grand, .qp-bank, .qp-party-box, .qp-footer, .qp-tax-note, .qp-subject, .al-banner, .al-note-hl, .gg-section-row td, .gg-total-row td, .gg-grand-row td, .gg-table th, .gg-words-bar {
+  .qp-accent-bar, .qp-metallic-line, .qp-logo-wrap, .qp-table th, .qp-table.qp-clean tbody tr:nth-child(even) td, .qp-section-heading::after, .qp-trow.grand, .qp-bank, .qp-party-box, .qp-footer, .qp-tax-note, .qp-subject, .al-banner, .al-note-hl, .gg-section-row td, .gg-total-row td, .gg-grand-row td, .gg-table th, .gg-words-bar {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -2348,6 +2367,8 @@ table.data-table tbody tr.clickable:hover { background: var(--surface-2); }
 
 /* Phone entry and mobile access */
 .phone-stage { min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:24px 16px; background:linear-gradient(145deg,#edf2fa, #f8fafc 55%,#ecf6f1); }
+.phone-loading { display:flex; flex-direction:column; align-items:center; gap:12px; text-align:center; font-weight:600; font-size:15px; color:var(--ink); }
+.phone-loading img { display:block; }
 .phone-card { width:min(100%,408px); padding:clamp(22px,6vw,36px); background:white; border:1px solid var(--line); border-radius:22px; box-shadow:0 12px 48px rgba(11,28,77,.08); }
 .phone-logo, .phone-links, .phone-member, .phone-scopes { display:flex; align-items:center; gap:12px; }
 .phone-logo { font-size:20px; font-weight:750; color:var(--brand-deep); margin-bottom:30px; }

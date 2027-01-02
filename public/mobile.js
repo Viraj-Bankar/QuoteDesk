@@ -147,7 +147,7 @@
   }
 
   function launch() {
-    root.textContent = 'Opening QuoteDesk…';
+    root.innerHTML = '<div class="phone-stage"><div class="phone-loading"><img src="/icon.svg" width="44" height="44" alt="QuoteDesk"><span>Opening QuoteDesk…</span></div></div>';
     const script = document.createElement('script');
     script.src = '/api/ui/app.js';
     script.onerror = retry;

@@ -1647,8 +1647,6 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
 
   function refreshShellDataOnly() {
     const coName = companyData().name;
-    const crest = company === 'green-gallery' ? 'GG' : 'A';
-    $$('.brand-mark-txt').forEach((el) => { el.textContent = crest; });
     const sub = $('.sidebar .brand-sub');
     if (sub) sub.textContent = coName;
     const coCrumb = $('.topbar .co-crumb');
@@ -1683,7 +1681,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     if (appInitializing) {
       document.documentElement.dataset.theme = company;
       $('#app').innerHTML = `<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:var(--ink-2)">
-        <div class="brand-mark" style="width:44px;height:44px;border-radius:12px"><span class="brand-mark-txt" style="font-size:17px">${company === 'green-gallery' ? 'GG' : 'A'}</span></div>
+        <div class="brand-mark" style="width:44px;height:44px"><img class="brand-mark-img" src="/icon.svg" width="44" height="44" alt="QuoteDesk"></div>
         <div style="font-weight:600;font-size:15px;color:var(--ink)">Loading QuoteDesk workspace…</div>
         <div style="font-size:12.5px;color:var(--muted)">Fetching latest records from database</div>
       </div>`;
@@ -1696,13 +1694,12 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
     const items = navItems();
     const online = navigator.onLine;
     const coName = companyData().name;
-    const crest = company === 'green-gallery' ? 'GG' : 'A';
     const inMore = ['quotes', 'clients', 'products', 'others', 'designer'].includes(page);
 
     $('#app').innerHTML = `<div class="app-shell">
       <aside class="sidebar" aria-label="Primary navigation">
         <div class="sidebar-brand">
-          <div class="brand-mark"><span class="brand-mark-txt">${crest}</span></div>
+          <div class="brand-mark"><img class="brand-mark-img" src="/icon.svg" width="32" height="32" alt=""></div>
           <div class="brand-text">
             <div class="brand-name">QuoteDesk</div>
             <div class="brand-sub">${esc(coName)}</div>
@@ -1733,7 +1730,7 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
         <header class="topbar">
           <div class="topbar-left">
             <div class="topbar-brand-mobile">
-              <div class="brand-mark" style="width:30px;height:30px;border-radius:8px"><span class="brand-mark-txt" style="font-size:12px">${crest}</span></div>
+              <div class="brand-mark" style="width:30px;height:30px"><img class="brand-mark-img" src="/icon.svg" width="30" height="30" alt=""></div>
               <span>QuoteDesk</span>
             </div>
             <div class="topbar-crumb">
@@ -3864,14 +3861,18 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       <div class="qp-accent-bar"></div>
       <div class="qp-inner">
         <div class="qp-header">
-          <div>
-            <img class="qp-logo" src="/green-gallery-logo.png" alt="${esc(c.name)}">
-            <h2 class="qp-company-name">${esc(c.name)}</h2>
-            <div class="qp-company-meta">
-              ${c.address ? `${esc(c.address)}<br>` : ''}
-              ${c.state ? `State: ${esc(c.state)}<br>` : ''}
-              ${c.phone || c.email ? `${[c.phone ? 'P: ' + esc(c.phone) : '', c.email ? 'E: ' + esc(c.email) : ''].filter(Boolean).join(' · ')}<br>` : ''}
-              ${c.gstin ? `<b>GSTIN:</b> ${esc(c.gstin)}` : ''}
+          <div class="qp-brand-row">
+            <div class="qp-logo-wrap">
+              <img class="qp-logo" src="/green-gallery-logo.png" alt="${esc(c.name)}" width="92" height="92" loading="eager" decoding="sync">
+            </div>
+            <div class="qp-brand-info">
+              <h2 class="qp-company-name">${esc(c.name)}</h2>
+              <div class="qp-company-meta">
+                ${c.address ? `${esc(c.address)}<br>` : ''}
+                ${c.state ? `State: ${esc(c.state)}<br>` : ''}
+                ${c.phone || c.email ? `${[c.phone ? 'P: ' + esc(c.phone) : '', c.email ? 'E: ' + esc(c.email) : ''].filter(Boolean).join(' · ')}<br>` : ''}
+                ${c.gstin ? `<b>GSTIN:</b> ${esc(c.gstin)}` : ''}
+              </div>
             </div>
           </div>
           <div class="qp-doc-right">
@@ -4146,14 +4147,16 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       <div class="qp-accent-bar"></div>
       <div class="qp-inner">
         <div class="qp-header">
-          <div>
-            ${(q.company || company) === 'green-gallery' ? '<img class="qp-logo" src="/green-gallery-logo.png" alt="Green Gallery">' : ''}
-            <h2 class="qp-company-name">${esc(c.name)}</h2>
-            <div class="qp-company-meta">
-              ${c.address ? `${esc(c.address)}<br>` : ''}
-              ${c.state ? `State: ${esc(c.state)}<br>` : ''}
-              ${c.phone || c.email ? `${[c.phone ? 'P: ' + esc(c.phone) : '', c.email ? 'E: ' + esc(c.email) : ''].filter(Boolean).join(' · ')}<br>` : ''}
-              ${c.gstin ? `<b>GSTIN:</b> ${esc(c.gstin)}` : ''}
+          <div class="qp-brand-row">
+            ${(q.company || company) === 'green-gallery' ? '<div class="qp-logo-wrap"><img class="qp-logo" src="/green-gallery-logo.png" alt="Green Gallery" width="92" height="92" loading="eager" decoding="sync"></div>' : ''}
+            <div class="qp-brand-info">
+              <h2 class="qp-company-name">${esc(c.name)}</h2>
+              <div class="qp-company-meta">
+                ${c.address ? `${esc(c.address)}<br>` : ''}
+                ${c.state ? `State: ${esc(c.state)}<br>` : ''}
+                ${c.phone || c.email ? `${[c.phone ? 'P: ' + esc(c.phone) : '', c.email ? 'E: ' + esc(c.email) : ''].filter(Boolean).join(' · ')}<br>` : ''}
+                ${c.gstin ? `<b>GSTIN:</b> ${esc(c.gstin)}` : ''}
+              </div>
             </div>
           </div>
           <div class="qp-doc-right">
@@ -4335,6 +4338,11 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       fitToScreen();
       setTimeout(fitToScreen, 120);
     });
+    if (paper) {
+      paper.querySelectorAll('img').forEach((img) => {
+        if (!img.complete) img.addEventListener('load', fitToScreen, { once: true });
+      });
+    }
 
     const onResizePreview = () => {
       if (!document.body.contains(viewport)) {
@@ -4384,7 +4392,33 @@ function quoteTotals(q){let c=calc(q),rate=Math.min(100,Math.max(0,Number(q.over
       );
     }
 
-    $('#printNow', m).onclick = () => window.print();
+    const printBtn = $('#printNow', m);
+    if (printBtn) {
+      printBtn.onclick = () => {
+        const imgs = paper ? Array.from(paper.querySelectorAll('img')) : [];
+        const pending = imgs.filter((img) => !img.complete || img.naturalWidth === 0);
+        if (!pending.length) {
+          window.print();
+          return;
+        }
+        printBtn.disabled = true;
+        Promise.all(
+          pending.map((img) => new Promise((resolve) => {
+            const done = () => {
+              img.removeEventListener('load', done);
+              img.removeEventListener('error', done);
+              resolve();
+            };
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+            setTimeout(resolve, 4000);
+          }))
+        ).finally(() => {
+          printBtn.disabled = false;
+          window.print();
+        });
+      };
+    }
     $('#sendEmail', m).onclick = () => emailQuote(q);
     $('#sendWA', m).onclick = () => whatsappQuote(q);
     $('#editQuote', m).onclick = () => {
